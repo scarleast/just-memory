@@ -243,7 +243,13 @@ Add the server to your AGY MCP client configuration (`~/.gemini/config/mcp_confi
 
 ### HTTP Endpoints
 
+**Discovery & Integration Guide (Unauthenticated, Zero-Secret):**
+- `GET /` — JSON discovery card (`service`, `version`, `endpoints`: `{guide, llms_txt, docs, redoc, openapi, health, mcp}`, `auth`)
+- `GET /guide` — Self-describing integration guide dynamically resolving reverse-proxy base URL (`X-Forwarded-Proto` / `X-Forwarded-Host` / `Host`) and introspecting all 12 mounted MCP tools (`text/markdown; charset=utf-8` by default; `application/json` with `?format=json` or `Accept: application/json`; `?format=markdown` forces Markdown)
+- `GET /llms.txt` — Standard AI-agent discovery file (`text/markdown; charset=utf-8`, same Markdown guide as `/guide`)
 - `GET /health` — Unauthenticated liveness check (`{"status": "ok", "service": "personal-memory", "version": "0.1.0"}`)
+
+**Authenticated API (`/v1/*` & `/mcp`, Bearer Token Required):**
 - `POST /v1/memories/ingest` — Unified ingest: plain `text`/`content`, structured `anker_voice` (`voice_payload` or top-level voice fields), or pre-extracted `extracted_facts` (mutually exclusive, 422 on conflict) + optional `language`
 - `POST /v1/memories/search` — Semantic recall (`query`, optional `owner`, `domains`, `limit`/`top_k`, `min_score`, `search_mode="default"|"agentic"`, `intention_limit`, `created_after`, `layers`, `queries`, `rerank`; items include `layer`)
 - `GET /v1/memories` — Unified list (`owner`, `domain`, `source_type`, `source_ref`, `limit`, `offset`, plus optional engine-layer `layers`, `statuses`, `with_evolution`)

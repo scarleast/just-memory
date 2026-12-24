@@ -36,6 +36,14 @@ curl -sS https://memory.gaficat.cn/health
 {"status": "ok", "service": "personal-memory", "version": "0.1.0"}
 ```
 
+同时可免鉴权查看内置零密钥自描述接入指南（供 AI Agent 或开发者快速获取 MCP/REST 接入配置，自动适配 Traefik 反向代理域名且动态内省全部 12 个 MCP 工具）：
+
+```bash
+curl -sS https://memory.gaficat.cn/                     # 服务发现 JSON 卡片
+curl -sS https://memory.gaficat.cn/guide                # Markdown 接入指南（支持 ?format=json 或 Accept: application/json）
+curl -sS https://memory.gaficat.cn/llms.txt             # AI Agent 标准发现文档（同 Markdown 指南）
+```
+
 ### 0.3 确认关键环境变量与 Token 配置
 
 请确认以下配置已就绪（切勿在日志或聊天记录中粘贴明文密钥）：

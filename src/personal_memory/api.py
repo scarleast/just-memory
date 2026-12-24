@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from starlette.routing import Route
 
@@ -17,6 +17,14 @@ from personal_memory.auth import AuthenticationError, AuthorizationError, AuthPo
 from personal_memory.config import Settings, load_settings
 from personal_memory.db import GovernanceStore
 from personal_memory.engine import HyMemoryAdapter, SearchModeName
+from personal_memory.guide import (
+    build_discovery_card,
+    build_guide_payload,
+    introspect_mcp_tools,
+    render_guide_markdown,
+    resolve_external_base_url,
+    should_return_json_guide,
+)
 from personal_memory.mcp_server import (
     MCPRuntime,
     build_ingestion_input,
@@ -254,6 +262,43 @@ def create_app(
     @fastapi_app.exception_handler(ServiceUnavailableError)
     async def _handle_service_unavailable_error(_: Request, exc: ServiceUnavailableError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @fastapi_app.get("/", tags=["discovery"])
+    async def discovery_root(request: Request) -> JSONResponse:
+        base_url = resolve_external_base_url(request)
+        return JSONResponse(content=build_discovery_card(base_url=base_url, version=__version__))
+
+    @fastapi_app.get("/guide", tags=["discovery"])
+    async def integration_guide(
+        request: Request,
+        format_param: Annotated[str | None, Query(alias="format")] = None,
+    ) -> Response:
+        base_url = resolve_external_base_url(request)
+        mcp_tools = await introspect_mcp_tools(mcp_server)
+        if should_return_json_guide(request, format_param):
+            payload = build_guide_payload(
+                base_url=base_url,
+                version=__version__,
+                mcp_tools=mcp_tools,
+            )
+            return JSONResponse(content=payload)
+        markdown = render_guide_markdown(
+            base_url=base_url,
+            version=__version__,
+            mcp_tools=mcp_tools,
+        )
+        return PlainTextResponse(content=markdown, media_type="text/markdown; charset=utf-8")
+
+    @fastapi_app.get("/llms.txt", tags=["discovery"])
+    async def llms_txt(request: Request) -> PlainTextResponse:
+        base_url = resolve_external_base_url(request)
+        mcp_tools = await introspect_mcp_tools(mcp_server)
+        markdown = render_guide_markdown(
+            base_url=base_url,
+            version=__version__,
+            mcp_tools=mcp_tools,
+        )
+        return PlainTextResponse(content=markdown, media_type="text/markdown; charset=utf-8")
 
     @fastapi_app.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
