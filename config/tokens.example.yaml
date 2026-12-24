@@ -1,0 +1,57 @@
+# Personal Memory Service - Token Policy Configuration Template
+# Copy to config/tokens.yaml (gitignored) and provide secrets via .env or environment variables.
+# Values using ${ENV_VAR} syntax are interpolated from the process environment / .env file.
+
+tokens:
+  # Primary personal client (e.g. AGY via remote Streamable HTTP MCP or CLI/REST)
+  - id: agy-scarleast
+    secret: "${TOKEN_AGY_SCARLEAST}"
+    owners:
+      - "user:scarleast"
+    read_domains:
+      - "thought"
+      - "voice"
+      - "work"
+      - "health"
+      - "finance"
+      - "emotion_private"
+    write_domains:
+      - "thought"
+      - "voice"
+      - "work"
+      - "health"
+      - "finance"
+
+  # Write-only Memos webhook token bound strictly to a single Memos creator
+  - id: memos-scarleast
+    secret: "${TOKEN_MEMOS_SCARLEAST}"
+    owners:
+      - "user:scarleast"
+    read_domains: []
+    write_domains:
+      - "thought"
+    memos_creator: "users/scarleast"
+
+  # Example: Partner / family member onboarding (isolated owner namespace)
+  # - id: agy-partner
+  #   secret: "${TOKEN_AGY_PARTNER}"
+  #   owners:
+  #     - "user:partner"
+  #   read_domains: ["thought", "voice", "work", "health", "finance", "emotion_private"]
+  #   write_domains: ["thought", "voice", "work", "health", "finance"]
+  #
+  # - id: memos-partner
+  #   secret: "${TOKEN_MEMOS_PARTNER}"
+  #   owners:
+  #     - "user:partner"
+  #   read_domains: []
+  #   write_domains: ["thought"]
+  #   memos_creator: "users/partner"
+
+  # Example: Future downstream app (e.g. emotion-store shared couple space)
+  # - id: emotion-store-couple-1
+  #   secret: "${TOKEN_EMOTION_COUPLE_1}"
+  #   owners:
+  #     - "space:couple_1"
+  #   read_domains: ["emotion_shared"]
+  #   write_domains: ["emotion_shared"]

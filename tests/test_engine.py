@@ -1,0 +1,422 @@
+"""Unit tests for engine.py (FakeMemoryEngine, HyMemoryAdapter, and opt-in live Magpie smoke)."""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from personal_memory.config import Settings, load_settings
+from personal_memory.engine import (
+    EngineMemoryItem,
+    EnginePreconditionError,
+    FakeMemoryEngine,
+    HyMemoryAdapter,
+    MemoryEngine,
+)
+
+
+async def test_fake_memory_engine_isolation_and_crud() -> None:
+    engine = FakeMemoryEngine(extract_fn=lambda text: [line for line in text.splitlines() if line.strip()])
+    assert isinstance(engine, MemoryEngine)
+
+    add_a = await engine.add(
+        owner="user:a",
+        domain="thought",
+        text="我喜欢喝深烘手冲咖啡\n计划年底去京都旅行",
+        source="memos",
+        meta={"source_ref": "memos/1"},
+    )
+    assert len(add_a.memory_ids) == 2
+
+    await engine.add(
+        owner="user:b",
+        domain="thought",
+        text="我喜欢喝深烘手冲咖啡",
+        source="memos",
+        meta={"source_ref": "memos/b1"},
+    )
+
+    hits_a = await engine.search(owner="user:a", domains=["thought"], query="手冲咖啡")
+    assert len(hits_a) == 1
+    assert hits_a[0].owner == "user:a"
+    assert hits_a[0].metadata["source_ref"] == "memos/1"
+
+    target_id = add_a.memory_ids[0]
+    assert await engine.update(memory_id=target_id, content="我偏爱浅烘耶加雪菲手冲") is True
+    fetched = await engine.get(memory_id=target_id)
+    assert fetched is not None
+    assert "耶加雪菲" in fetched.content
+
+    assert await engine.delete(memory_id=target_id) is True
+    assert await engine.get(memory_id=target_id) is None
+
+    deleted_count = await engine.delete_all(owner="user:a")
+    assert deleted_count == 1
+    # user:b remains intact
+    hits_b = await engine.search(owner="user:b", domains=["thought"], query="手冲咖啡")
+    assert len(hits_b) == 1
+
+
+class _MockHyClient:
+    """Minimal mock mimicking HyMemoryClient v2.0.17 call signatures and return payloads."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.stored: dict[str, dict[str, Any]] = {}
+
+    def add(self, data: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("add", {"data": data, **kwargs}))
+        fact_id = f"fact_{len(self.stored) + 1}"
+        self.stored[fact_id] = {
+            "memory_id": fact_id,
+            "content": data,
+            "user_id": kwargs["user_id"],
+            "agent_id": kwargs["agent_id"],
+            "meta": [kwargs.get("meta") or {}],
+            "score": 0.91,
+        }
+        return {
+            "success": True,
+            "memory_id": "raw_1",
+            "memory_ids": [fact_id],
+        }
+
+    def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("search", {"query": query, **kwargs}))
+        # Return real hy-memory v2 channel-dict format, with an extra leaked owner item to verify filtering
+        return {
+            "memories": {
+                "normal": [
+                    *self.stored.values(),
+                    {
+                        "memory_id": "leaked_other_owner",
+                        "content": "secret",
+                        "user_id": "user:other",
+                        "agent_id": "thought",
+                        "score": 0.99,
+                    },
+                ],
+                "schema": [],
+                "proactive": [],
+            }
+        }
+
+    def get(self, memory_id: str) -> dict[str, Any] | None:
+        return self.stored.get(memory_id)
+
+    def update(self, memory_id: str, content: str) -> dict[str, Any]:
+        if memory_id not in self.stored:
+            return {"success": False}
+        self.stored[memory_id]["content"] = content
+        return {"success": True, "memory_id": memory_id}
+
+    def delete(self, memory_id: str) -> dict[str, Any]:
+        removed = self.stored.pop(memory_id, None) is not None
+        return {"success": removed, "deleted_count": 1 if removed else 0}
+
+    def delete_all(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("delete_all", kwargs))
+        count = len(self.stored)
+        self.stored.clear()
+        return {"success": True, "deleted_count": count}
+
+    def add_extracted(self, contents: list[str], **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("add_extracted", {"contents": contents, **kwargs}))
+        ids: list[str] = []
+        for fact in contents:
+            fid = f"ext_{len(self.stored) + 1}"
+            self.stored[fid] = {
+                "memory_id": fid,
+                "content": fact,
+                "user_id": kwargs["user_id"],
+                "agent_id": kwargs["agent_id"],
+                "layer": "l2_fact",
+                "status": "active",
+                "meta": [],
+            }
+            ids.append(fid)
+        return {"success": True, "memory_id": ids[0], "memory_ids": ids}
+
+    def list_memories(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("list_memories", kwargs))
+        return {
+            "vdb": {
+                "memories": [
+                    {
+                        "memory_id": "schema_1",
+                        "content": "偏好系统化思考",
+                        "user_id": kwargs["user_id"],
+                        "agent_id": "thought",
+                        "layer": "l6_schema",
+                        "status": "active",
+                        "evolution_chain": [{"event": "ADD", "new_memory": "偏好系统化思考"}],
+                    }
+                ]
+            }
+        }
+
+    def get_user_profile(self, *, user_id: str) -> dict[str, Any]:
+        self.calls.append(("get_user_profile", {"user_id": user_id}))
+        return {"request_id": "r1", "profile": {"summary": "Python 开发者"}, "elapsed_ms": 1.0}
+
+    def get_user_basic_info(self, *, user_id: str = "") -> dict[str, Any]:
+        self.calls.append(("get_user_basic_info", {"user_id": user_id}))
+        return {"request_id": "r2", "memories": [{"memory_id": "b1", "content": "居住在成都"}], "elapsed_ms": 1.0}
+
+    def evolve(self, user_id: str, agent_id: str = "default_agent", **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("evolve", {"user_id": user_id, "agent_id": agent_id, **kwargs}))
+        if getattr(self, "mode", "pro") != "ultra":
+            raise RuntimeError("evolve() requires mode='ultra', but this client is mode='pro'.")
+        return {"success": True, "tasks_processed": 1, "results": {"schemas": 2}, "elapsed_ms": 5.0}
+
+    def sweep(self, user_ids: list[str], agent_ids: list[str] | None = None, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("sweep", {"user_ids": user_ids, "agent_ids": agent_ids, **kwargs}))
+        if getattr(self, "mode", "pro") != "ultra":
+            return {"success": False, "error": "System2Writer not available.", "results": []}
+        return {"success": True, "results": [{"user_id": user_ids[0], "agent_id": (agent_ids or ["thought"])[0]}]}
+
+    def memory_stats(self, *, user_id: str = "", statuses: list[str] | None = None) -> dict[str, Any]:
+        self.calls.append(("memory_stats", {"user_id": user_id, "statuses": statuses}))
+        return {"total": 3, "scenes": {"chat": {"count": 3, "latest_created_at": 1700000000}}}
+
+    def history(self, memory_id: str) -> list[dict[str, Any]]:
+        self.calls.append(("history", {"memory_id": memory_id}))
+        return [{"event": "ADD", "memory_id": memory_id, "new_memory": "fact"}]
+
+    def get_recent_history(
+        self,
+        user_id: str = "",
+        agent_ids: list[str] | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        self.calls.append(("get_recent_history", {"user_id": user_id, "agent_ids": agent_ids, "limit": limit}))
+        return [{"event": "ADD", "memory_id": "fact_1", "agent_id": "thought", "new_memory": "fact"}]
+
+    def build_memory_graph(self, user_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("build_memory_graph", {"user_id": user_id, **kwargs}))
+        if not getattr(self, "enable_graph", False):
+            return {"success": False, "error": "graph store not enabled"}
+        return {"success": True, "memories_scanned": 5, "nodes": 5, "tags": 3, "semantic": 2, "errors": 0}
+
+    def build_entity_store(self, user_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("build_entity_store", {"user_id": user_id, **kwargs}))
+        return {"success": True, "memories_scanned": 5, "entities_indexed": 4}
+
+    def export_user_memories(self, user_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("export_user_memories", {"user_id": user_id, **kwargs}))
+        return {
+            "success": True,
+            "user_id": user_id,
+            "nodes": [{"memory_id": "n1"}],
+            "count": 1,
+            "by_layer": {"l2_fact": 1},
+        }
+
+    def import_user_memories(self, user_id: str, nodes: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("import_user_memories", {"user_id": user_id, "nodes": nodes, **kwargs}))
+        return {
+            "success": True,
+            "user_id": user_id,
+            "imported_count": len(nodes),
+            "by_layer": {"l2_fact": len(nodes)},
+            "re_embedded": 0,
+        }
+
+
+async def test_hy_memory_adapter_maps_owner_domain_and_meta() -> None:
+    mock_client = _MockHyClient()
+    adapter = HyMemoryAdapter(client=mock_client)
+
+    res = await adapter.add(
+        owner="user:scarleast",
+        domain="voice",
+        text="我倾向先做验证版",
+        source="anker_voice",
+        meta={"source_ref": "lark:doc_99", "raw_ref": {"provider": "lark", "doc_token": "doc_99"}},
+        memory_at=datetime(2026, 5, 1, 10, 0, tzinfo=UTC),
+    )
+    assert res.memory_ids == ["fact_1"]
+    assert res.contents["fact_1"] == "我倾向先做验证版"
+
+    add_call = mock_client.calls[0][1]
+    assert add_call["user_id"] == "user:scarleast"
+    assert add_call["agent_id"] == "voice"
+    assert add_call["scene"] == "chat"
+    assert add_call["meta"]["raw_ref"]["doc_token"] == "doc_99"
+
+    hits = await adapter.search(owner="user:scarleast", domains=["voice"], query="验证版", limit=5)
+    assert len(hits) == 1
+    assert hits[0].memory_id == "fact_1"
+    assert hits[0].owner == "user:scarleast"
+    assert hits[0].domain == "voice"
+    assert hits[0].metadata["source_ref"] == "lark:doc_99"
+
+    assert await adapter.update(memory_id="fact_1", content="决定先做验证版") is True
+    assert (await adapter.get(memory_id="fact_1")).content == "决定先做验证版"  # type: ignore[union-attr]
+    assert await adapter.delete(memory_id="fact_1") is True
+
+
+async def test_hy_memory_adapter_v1_1_methods_and_config(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        magpie_api_key="test-key",
+        data_dir=tmp_path / "data",
+        hy_memory_enable_graph=True,
+        hy_memory_language="zh-Hans",
+    )
+    cfg = HyMemoryAdapter.build_config_dict(settings)
+    assert cfg["enable_graph"] is True
+    assert cfg["language"] == "zh-Hans"
+
+    mock_client = _MockHyClient()
+    adapter = HyMemoryAdapter(client=mock_client)
+
+    ext_res = await adapter.add_extracted(
+        owner="user:scarleast",
+        domain="thought",
+        contents=["事实一", "事实二"],
+        source="agent",
+        metadata={"source_ref": "agent/1"},
+        language="zh-Hans",
+    )
+    assert len(ext_res.memory_ids) == 2
+    ext_call = next(c[1] for c in mock_client.calls if c[0] == "add_extracted")
+    assert ext_call["language"] == "zh-Hans"
+    assert ext_call["metadata"]["source_ref"] == "agent/1"
+
+    await adapter.search(
+        owner="user:scarleast",
+        domains=["thought"],
+        query="测试",
+        search_mode="agentic",
+        intention_limit=3,
+        created_after=1700000000.0,
+        layers=["l2_fact", "l7_intention"],
+        queries=["上文", "当前问题"],
+        rerank=False,
+    )
+    search_call = next(c[1] for c in mock_client.calls if c[0] == "search")
+    assert search_call["search_mode"] == "agentic"
+    assert search_call["intention_limit"] == 3
+    assert search_call["created_after"] == 1700000000.0
+    assert search_call["layers"] == ["l2_fact", "l7_intention"]
+    assert search_call["queries"] == ["上文", "当前问题"]
+    assert search_call["rerank"] is False
+
+    listed = await adapter.list_memories(
+        owner="user:scarleast",
+        domains=["thought"],
+        layers=["l6_schema"],
+        statuses=["active"],
+        with_evolution=True,
+    )
+    assert len(listed) == 1
+    assert listed[0].layer == "l6_schema"
+    assert listed[0].evolution is not None
+
+    assert (await adapter.get_user_profile(owner="user:scarleast")) == {"summary": "Python 开发者"}
+    assert len(await adapter.get_user_basic_info(owner="user:scarleast")) == 1
+    assert (await adapter.memory_stats(owner="user:scarleast"))["total"] == 3
+    assert len(await adapter.history(memory_id="fact_1")) == 1
+    assert len(await adapter.get_recent_history(owner="user:scarleast", domains=["thought"], limit=10)) == 1
+
+    # Mode and graph preconditions map cleanly to EnginePreconditionError
+    with pytest.raises(EnginePreconditionError, match="ultra"):
+        await adapter.evolve(owner="user:scarleast", domain="thought")
+    with pytest.raises(EnginePreconditionError, match="ultra"):
+        await adapter.sweep(owner="user:scarleast", domains=["thought"])
+    with pytest.raises(EnginePreconditionError, match="HY_MEMORY_ENABLE_GRAPH"):
+        await adapter.build_memory_graph(owner="user:scarleast")
+
+    mock_client.mode = "ultra"  # type: ignore[attr-defined]
+    mock_client.enable_graph = True  # type: ignore[attr-defined]
+    assert (await adapter.evolve(owner="user:scarleast", domain="thought", language="zh-Hans"))["tasks_processed"] == 1
+    assert (await adapter.sweep(owner="user:scarleast", domains=["thought"], language="zh-Hans"))["success"] is True
+    assert (await adapter.build_memory_graph(owner="user:scarleast", domain="thought"))["nodes"] == 5
+    assert (await adapter.build_entity_store(owner="user:scarleast", domain="thought"))["entities_indexed"] == 4
+
+    exported = await adapter.export_user_memories(owner="user:scarleast")
+    assert exported["count"] == 1
+    imported = await adapter.import_user_memories(owner="user:scarleast", nodes=exported["nodes"])
+    assert imported["imported_count"] == 1
+
+
+async def test_fake_memory_engine_v1_1_features() -> None:
+    engine = FakeMemoryEngine(mode="pro", enable_graph=False)
+    engine.seed_item(
+        EngineMemoryItem(
+            memory_id="intent_1",
+            content="下周准备买跑鞋",
+            owner="user:a",
+            domain="thought",
+            layer="l7_intention",
+            status="active",
+        )
+    )
+    # Intention hidden when intention_limit == 0, visible when intention_limit > 0
+    assert await engine.search(owner="user:a", domains=["thought"], query="跑鞋", intention_limit=0) == []
+    hits = await engine.search(owner="user:a", domains=["thought"], query="跑鞋", intention_limit=5)
+    assert len(hits) == 1 and hits[0].layer == "l7_intention"
+
+    # Export/import round-trip
+    exported = await engine.export_user_memories(owner="user:a")
+    assert exported["count"] == 1
+    await engine.delete_all(owner="user:a")
+    imported = await engine.import_user_memories(owner="user:a", nodes=exported["nodes"], require_empty=True)
+    assert imported["imported_count"] == 1
+
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_TESTS") != "1",
+    reason="Opt-in live Magpie + Hy-Memory smoke test (set RUN_LIVE_TESTS=1 to run)",
+)
+async def test_live_hy_memory_magpie_smoke(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    settings = load_settings(env_file=repo_root / ".env")
+    settings.data_dir = tmp_path / "live_data"
+    adapter = HyMemoryAdapter(settings=settings, collection_name="smoke_test_memories")
+    try:
+        add_res = await adapter.add(
+            owner="user:smoke_test",
+            domain="thought",
+            text="我最喜欢的编程语言是 Python，并且周末喜欢去公园慢跑五公里。",
+            source="smoke",
+            meta={"source_ref": "smoke/1", "tags": ["smoke", "hobby"]},
+        )
+        assert add_res.memory_ids, f"Expected non-empty memory_ids from live Hy-Memory add(): {add_res.raw}"
+
+        hits = await adapter.search(
+            owner="user:smoke_test",
+            domains=["thought"],
+            query="喜欢什么编程语言和周末运动",
+            limit=5,
+            min_score=0.1,
+        )
+        assert len(hits) >= 1, "Expected at least one recall hit from live Hy-Memory search()"
+        assert all(h.owner == "user:smoke_test" and h.domain == "thought" for h in hits)
+        assert any(h.metadata.get("source_ref") == "smoke/1" for h in hits)
+
+        # Verify update on a live extracted memory_id
+        target_id = hits[0].memory_id
+        assert await adapter.update(memory_id=target_id, content="我最喜欢的编程语言是 Python 3.12。") is True
+
+        # Cross-owner isolation verification on real Chroma/Hy-Memory
+        cross_owner = await adapter.search(
+            owner="user:other_smoke",
+            domains=["thought"],
+            query="Python 慢跑",
+            limit=5,
+            min_score=0.0,
+        )
+        assert cross_owner == []
+
+        for mid in add_res.memory_ids:
+            await adapter.delete(memory_id=mid)
+        await adapter.delete_all(owner="user:smoke_test")
+    finally:
+        await adapter.close()

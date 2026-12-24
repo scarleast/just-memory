@@ -1,0 +1,56 @@
+services:
+  personal-memory:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: personal-memory
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      TOKENS_FILE: /app/config/tokens.yaml
+    volumes:
+      - ./data:/app/data
+      - ./config/tokens.yaml:/app/config/tokens.yaml:ro
+    # Bind to localhost by default for local testing; remove or keep as needed when behind Traefik.
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # -------------------------------------------------------------------------
+    # Traefik HTTPS router labels template (for LXC deployment)
+    # Uncomment and adjust entrypoint / certresolver / network names to match
+    # your Traefik configuration on the LXC host.
+    # -------------------------------------------------------------------------
+    # labels:
+    #   - "traefik.enable=true"
+    #   - "traefik.http.routers.personal-memory.rule=Host(`memory.gaficat.cn`)"
+    #   - "traefik.http.routers.personal-memory.entrypoints=websecure"
+    #   - "traefik.http.routers.personal-memory.tls=true"
+    #   - "traefik.http.routers.personal-memory.tls.certresolver=letsencrypt"
+    #   - "traefik.http.services.personal-memory.loadbalancer.server.port=8000"
+    #   # If Traefik connects through multiple networks, pin the shared proxy network:
+    #   # - "traefik.docker.network=traefik"
+    #
+    # networks:
+    #   - traefik
+    #   # Optional: join the same Docker network as your self-hosted Memos container
+    #   # so Memos can deliver webhooks directly to http://personal-memory:8000/v1/webhooks/memos?token=...
+    #   - memos-net
+
+# networks:
+#   traefik:
+#     external: true
+#   memos-net:
+#     external: true
