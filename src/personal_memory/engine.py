@@ -448,6 +448,117 @@ def _reconcile_s2_reviewed_source_counts(
     return repaired
 
 
+
+_KUZU_MEMORY_FALLBACK_COLUMNS: frozenset[str] = frozenset(
+    {
+        "node_id",
+        "isolation_key",
+        "user_id",
+        "agent_id",
+        "source",
+        "layer",
+        "content",
+        "content_type",
+        "status",
+        "version",
+        "confidence",
+        "source_type",
+        "emotional_valence",
+        "emotional_arousal",
+        "specificity_score",
+        "rarity_score",
+        "longtail_flag",
+        "meta_tags",
+        "source_session_id",
+        "source_turn_index",
+        "temporal_anchor",
+        "access_count",
+        "created_at",
+        "valid_from",
+        "valid_until",
+        "last_accessed_at",
+        "previous_version_id",
+        "superseded_by_id",
+        "change_reason",
+        "evidence_chain",
+        "custom_json",
+        "tags",
+        "extra_json",
+        "embedding",
+        "beh_embedding",
+    }
+)
+
+
+def _install_hy_memory_kuzu_update_node_guard() -> bool:
+    """Filter unsupported columns (e.g. is_latest) in KuzuGraphStore.update_node.
+
+    Upstream hy-memory's Kuzu Memory DDL omits is_latest, yet callers such as
+    balanced_catalog pass is_latest=False when retiring superseded catalog
+    nodes. Kuzu rejects the whole UPDATE with a binder exception, causing catalog
+    refresh and evolve() to roll back. This wrapper inspects table_info('Memory')
+    once per store instance (falling back to the known DDL column set) and drops
+    only columns absent from the table, so it automatically becomes a no-op once
+    upstream adds is_latest to the Kuzu schema.
+    """
+    try:
+        from hy_memory.data.graph_store_kuzu import KuzuGraphStore
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory Kuzu update_node guard installation: %s", exc)
+        return False
+
+    orig = getattr(KuzuGraphStore, "update_node", None)
+    if orig is None:
+        logger.debug("Skipping hy-memory Kuzu update_node guard: update_node missing")
+        return False
+    if getattr(orig, "_pm_kuzu_update_node_guard", False):
+        return True
+
+    async def _guarded_update_node(
+        self: Any,
+        node_id: str,
+        updates: dict[str, Any],
+    ) -> bool:
+        if not updates:
+            return await orig(self, node_id, updates)
+        cols: frozenset[str] | None = getattr(self, "_pm_memory_columns", None)
+        if cols is None:
+            resolved: frozenset[str] = _KUZU_MEMORY_FALLBACK_COLUMNS
+            if getattr(self, "_available", False) and hasattr(self, "_run"):
+                try:
+                    rows = await self._run("CALL table_info('Memory') RETURN *;")
+                    if rows:
+                        extracted = {
+                            str(row[1])
+                            for row in rows
+                            if isinstance(row, (list, tuple)) and len(row) >= 2 and row[1]
+                        }
+                        if extracted:
+                            resolved = frozenset(extracted)
+                except Exception as exc:
+                    logger.debug(
+                        "Falling back to known Kuzu Memory columns for update_node guard: %s",
+                        exc,
+                    )
+            self._pm_memory_columns = resolved
+            cols = resolved
+
+        filtered = {k: v for k, v in updates.items() if k.replace("-", "_") in cols}
+        dropped = [k for k in updates if k.replace("-", "_") not in cols]
+        if dropped:
+            logger.debug(
+                "Filtered unsupported Kuzu Memory columns for %s: %s",
+                node_id,
+                dropped,
+            )
+        if not filtered:
+            return True
+        return await orig(self, node_id, filtered)
+
+    _guarded_update_node._pm_kuzu_update_node_guard = True  # type: ignore[attr-defined]
+    KuzuGraphStore.update_node = _guarded_update_node
+    return True
+
 class HyMemoryAdapter:
     """Async adapter wrapping Tencent Hunyuan's synchronous HyMemoryClient.
 
@@ -525,6 +636,7 @@ class HyMemoryAdapter:
             from hy_memory import HyMemoryClient
 
             _install_hy_memory_s2_review_guard()
+            _install_hy_memory_kuzu_update_node_guard()
             cfg = self.build_config_dict(self._settings, collection_name=self._collection_name)
             self._client = HyMemoryClient.from_config(cfg, mode=self._settings.hy_memory_mode)
         return self._client

@@ -16,6 +16,7 @@ from personal_memory.engine import (
     FakeMemoryEngine,
     HyMemoryAdapter,
     MemoryEngine,
+    _install_hy_memory_kuzu_update_node_guard,
     _install_hy_memory_s2_review_guard,
     _reconcile_s2_reviewed_source_counts,
 )
@@ -490,6 +491,79 @@ def test_reconcile_s2_reviewed_source_counts_only_repairs_stuck_rawless_nodes() 
     assert unreviewed_blog.custom["s2_reviewed_source_count"] == 0
     assert raw_with_new_source.custom["s2_reviewed_source_count"] == 1
 
+
+
+async def test_hy_memory_kuzu_update_node_guard_filters_unknown_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeKuzuGraphStore:
+        def __init__(self, table_cols: list[list[Any]] | None = None, *, available: bool = True) -> None:
+            self._available = available
+            self._table_cols = table_cols
+
+        async def _run(self, query: str) -> list[list[Any]] | None:
+            assert "table_info" in query
+            return self._table_cols
+
+        async def update_node(self, node_id: str, updates: dict[str, Any]) -> bool:
+            calls.append((node_id, dict(updates)))
+            return True
+
+    fake_mod = types.ModuleType("hy_memory.data.graph_store_kuzu")
+    fake_mod.KuzuGraphStore = _FakeKuzuGraphStore  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "hy_memory.data.graph_store_kuzu", fake_mod)
+
+    assert _install_hy_memory_kuzu_update_node_guard() is True
+    wrapped = _FakeKuzuGraphStore.update_node
+    # Idempotency: installing twice keeps the same wrapper
+    assert _install_hy_memory_kuzu_update_node_guard() is True
+    assert _FakeKuzuGraphStore.update_node is wrapped
+
+    # 1. table_info without is_latest strips is_latest while keeping status & valid_until
+    store_no_latest = _FakeKuzuGraphStore(
+        table_cols=[
+            [0, "node_id", "STRING", "NULL", True],
+            [1, "status", "STRING", "NULL", False],
+            [2, "valid_until", "TIMESTAMP", "NULL", False],
+        ]
+    )
+    assert await store_no_latest.update_node(
+        "catalog_1",
+        {"status": "superseded", "is_latest": False, "valid_until": "2026-12-25"},
+    ) is True
+    assert calls[-1] == ("catalog_1", {"status": "superseded", "valid_until": "2026-12-25"})
+
+    # 2. All unsupported keys -> safe no-op returning True without calling orig
+    prev_len = len(calls)
+    assert await store_no_latest.update_node("catalog_1", {"is_latest": False}) is True
+    assert len(calls) == prev_len
+
+    # 3. Future upstream schema WITH is_latest passes is_latest through untouched
+    store_with_latest = _FakeKuzuGraphStore(
+        table_cols=[
+            [0, "node_id", "STRING", "NULL", True],
+            [1, "status", "STRING", "NULL", False],
+            [2, "is_latest", "BOOLEAN", "NULL", False],
+        ]
+    )
+    assert await store_with_latest.update_node(
+        "catalog_2",
+        {"status": "superseded", "is_latest": False},
+    ) is True
+    assert calls[-1] == ("catalog_2", {"status": "superseded", "is_latest": False})
+
+    # 4. Fallback column set when unavailable (table_info not queried)
+    store_fallback = _FakeKuzuGraphStore(table_cols=None, available=False)
+    assert await store_fallback.update_node(
+        "catalog_3",
+        {"status": "superseded", "is_latest": False, "valid_until": "2026-12-25"},
+    ) is True
+    assert calls[-1] == ("catalog_3", {"status": "superseded", "valid_until": "2026-12-25"})
 
 @pytest.mark.skipif(
     os.getenv("RUN_LIVE_TESTS") != "1",
