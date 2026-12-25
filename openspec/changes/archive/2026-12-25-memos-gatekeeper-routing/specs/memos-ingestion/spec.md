@@ -1,0 +1,45 @@
+## ADDED Requirements
+
+### Requirement: Two-stage Memos gatekeeper filtering
+The system SHALL evaluate incoming non-empty `NORMAL` Memos notes through a configurable two-stage gatekeeper before calling `gateway.ingest()`. Stage 1 SHALL apply deterministic rules with zero LLM cost; Stage 2 SHALL optionally run a lightweight AI classifier when `MEMOS_GATEKEEPER_AI_ENABLED=true`.
+
+#### Scenario: Force-allow tag overrides blacklist and AI rejection
+- **WHEN** a memo includes `#入记忆` or `#memory` alongside noisy/short content or a quote tag
+- **THEN** the gatekeeper allows ingestion (`stage = "force_allow"`), still applying tag-based domain routing and quote framing when relevant
+
+#### Scenario: Blacklist tags, onboarding boilerplate, and ultra-short check-ins are skipped
+- **WHEN** a memo carries a blacklisted tag (such as `#不入记忆`, `#言论/段子`, `#言论/词条`, `#随想/梦境`, `#账单`, or `#剪藏`), matches flomo onboarding boilerplate, or has fewer than `MEMOS_GATEKEEPER_MIN_CHARS` substantive characters after stripping tags, URLs, emoji placeholders, and punctuation
+- **THEN** the webhook returns HTTP 200 with `status = "skipped"` and a `gatekeeper(rule/...)` detail without calling the memory engine
+
+#### Scenario: Optional AI gatekeeper filters un-tagged bills, jokes, dreams, and pure quotes
+- **WHEN** `MEMOS_GATEKEEPER_AI_ENABLED=true` and Stage 1 does not reject the memo, and the AI classifier classifies it as `bill_or_receipt`, `joke`, `dream`, `trivial`, or `quote_only`
+- **THEN** the webhook returns HTTP 200 with `status = "skipped"` and a `gatekeeper(ai/<kind>)` detail
+
+#### Scenario: AI gatekeeper fails open on timeout or malformed output
+- **WHEN** `MEMOS_GATEKEEPER_AI_ENABLED=true` and the upstream classifier times out, errors, or returns invalid JSON
+- **THEN** the gatekeeper logs a warning and falls back to the Stage-1 deterministic decision instead of failing the webhook
+
+### Requirement: Tag-based domain routing constrained by token policy
+The system SHALL map Memos tags deterministically to memory domains (`#私密/*`, `#情感/私密`, `#关系/私密` -> `emotion_private`; `#技术/*`, `#工作/*`, `#成长/职业选择` -> `work`; `#健康/*` -> `health`; `#财务/*`, `#金融/*` -> `finance`; fallback `thought`) and constrain the resolved domain to `policy.write_domains`. Explicit tag routes SHALL take precedence over AI-suggested domains.
+
+#### Scenario: Technical memo routes to work domain
+- **WHEN** a memo tagged `#技术/安全` is delivered with a webhook token whose `write_domains` includes `"work"`
+- **THEN** the memo is ingested into `domain = "work"` and `MemosWebhookResult.domain == "work"`
+
+#### Scenario: Domain falls back safely when token policy disallows routed domain
+- **WHEN** a memo tagged `#技术/安全` is delivered with a webhook token whose `write_domains` is only `["thought"]`
+- **THEN** the gatekeeper constrains the target domain to `"thought"` so ingestion succeeds without raising HTTP 403
+
+### Requirement: Anti-misattribution framing for quotes and reading notes
+The system SHALL prepend a clear non-first-person background framing note before sending quoted material or reading reflections to the memory extraction engine, while preserving the original tag metadata and adding `gatekeeper_stage`, `gatekeeper_kind`, and `gatekeeper_quoted` metadata fields.
+
+#### Scenario: Quote or reading reflection receives framing prefix
+- **WHEN** a memo carries `#言论/金句`, `#言论`, `#读书笔记`, `#摘抄`, or `#人物/*`, or is classified by AI as `reading_reflection` or `quote_with_reflection`
+- **THEN** the ingested `text` starts with the non-first-person framing prefix instructing the extractor not to treat quoted first-person text as the user's factual experience
+
+### Requirement: Edited memo downgraded to skipped triggers cascade delete
+The system SHALL cascade-delete previously ingested memories for `(owner, "memos", memo.name)` when an `update` webhook event is rejected by the gatekeeper (for example, adding `#不入记忆` or `#言论/段子` to an existing memo).
+
+#### Scenario: Updating an existing memo to add blacklist tag deletes old memories
+- **WHEN** a memo that was previously ingested receives an `update` webhook containing `#不入记忆`
+- **THEN** the system cascade-deletes all derived memories for that `source_ref` and returns `status = "skipped"` with `deleted_memory_ids` populated

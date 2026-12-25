@@ -30,6 +30,10 @@ tokens:
     read_domains: []
     write_domains:
       - "thought"
+      - "work"
+      - "health"
+      - "finance"
+      - "emotion_private"
     memos_creator: "users/scarleast"
 
   # Example: Partner / family member onboarding (isolated owner namespace)

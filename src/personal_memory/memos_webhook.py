@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from personal_memory.auth import AuthenticationError, AuthorizationError, TokenPolicy
 from personal_memory.memos_client import MemosMemo, build_memo_ingest_item
+from personal_memory.memos_gatekeeper import MemosGatekeeper, apply_quote_framing
 from personal_memory.service import MemoryGateway
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ async def handle_memos_webhook(
     owner: str | None = None,
     tolerance_seconds: int = 300,
     now: float | None = None,
+    gatekeeper: MemosGatekeeper | None = None,
 ) -> MemosWebhookResult:
     """Verify, authorize, and process a Memos 26.x webhook event.
 
@@ -305,7 +307,49 @@ async def handle_memos_webhook(
         )
 
     ingest_item = build_memo_ingest_item(memo)
-    ingest_res = await gateway.ingest(policy, ingest_item.to_ingestion_input(owner=resolved_owner))
+    effective_gatekeeper = gatekeeper if gatekeeper is not None else MemosGatekeeper(enabled=True, ai_enabled=False)
+    allowed_domains = [d for d in policy.write_domains if d]
+    default_domain = "thought" if "thought" in allowed_domains or not allowed_domains else allowed_domains[0]
+    decision = await effective_gatekeeper.evaluate(
+        content=ingest_item.content,
+        tags=ingest_item.tags,
+        attachment_count=len(memo.attachments),
+        allowed_domains=allowed_domains,
+        default_domain=default_domain,
+    )
+    if not decision.ingest:
+        deleted_ids: list[str] = []
+        if action == "update":
+            del_res = await gateway.delete_by_source(
+                policy,
+                source_type="memos",
+                source_ref=memo.name,
+                owner=resolved_owner,
+            )
+            deleted_ids = del_res.deleted_memory_ids
+        return MemosWebhookResult(
+            action=action,
+            status="skipped",
+            owner=resolved_owner,
+            source_ref=memo.name,
+            deleted_memory_ids=deleted_ids,
+            detail=f"gatekeeper({decision.stage}/{decision.kind}): {decision.reason}",
+        )
+
+    framed_text = apply_quote_framing(ingest_item.content, decision)
+    ingest_input = ingest_item.to_ingestion_input(owner=resolved_owner, domain=decision.domain)
+    ingest_input = ingest_input.model_copy(
+        update={
+            "text": framed_text,
+            "metadata": {
+                **ingest_input.metadata,
+                "gatekeeper_stage": decision.stage,
+                "gatekeeper_kind": decision.kind,
+                "gatekeeper_quoted": decision.needs_quote_framing,
+            },
+        }
+    )
+    ingest_res = await gateway.ingest(policy, ingest_input)
     return MemosWebhookResult(
         action=action,
         status=ingest_res.status,
@@ -314,4 +358,5 @@ async def handle_memos_webhook(
         source_ref=ingest_res.source_ref,
         memory_ids=ingest_res.memory_ids,
         deleted_memory_ids=ingest_res.replaced_memory_ids,
+        detail=f"gatekeeper({decision.stage}/{decision.kind}): {decision.reason}",
     )

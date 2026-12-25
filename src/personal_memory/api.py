@@ -31,6 +31,7 @@ from personal_memory.mcp_server import (
     create_mcp_asgi_app,
     create_mcp_server,
 )
+from personal_memory.memos_gatekeeper import MemosGatekeeper
 from personal_memory.memos_webhook import MemosWebhookResult, WebhookPayloadError, handle_memos_webhook
 from personal_memory.s3_archive import S3ArchiveClient
 from personal_memory.service import (
@@ -538,12 +539,25 @@ def create_app(
             if candidate:
                 effective_secret = candidate
 
+        gatekeeper: MemosGatekeeper | None = None
+        if active_settings is not None:
+            gatekeeper = MemosGatekeeper(
+                enabled=active_settings.memos_gatekeeper_enabled,
+                ai_enabled=active_settings.memos_gatekeeper_ai_enabled,
+                min_chars=active_settings.memos_gatekeeper_min_chars,
+                llm_base_url=active_settings.magpie_base_url,
+                llm_api_key=active_settings.magpie_api_key.get_secret_value(),
+                llm_model=active_settings.memos_gatekeeper_model or active_settings.memory_llm_model,
+                timeout_seconds=active_settings.memos_gatekeeper_timeout_seconds,
+            )
+
         return await handle_memos_webhook(
             raw_body=raw_body,
             policy=policy,
             gateway=runtime.require_gateway(),
             headers=request.headers,
             webhook_secret=effective_secret,
+            gatekeeper=gatekeeper,
         )
 
     if mcp_asgi_app is not None:

@@ -151,6 +151,11 @@ class Settings(BaseSettings):
     memos_api_token: SecretStr = Field(default=SecretStr(""), repr=False)
     memos_owner_id: str = Field(default="user:scarleast")
     memos_webhook_secret: SecretStr = Field(default=SecretStr(""), repr=False)
+    memos_gatekeeper_enabled: bool = Field(default=True)
+    memos_gatekeeper_ai_enabled: bool = Field(default=False)
+    memos_gatekeeper_model: str | None = Field(default=None)
+    memos_gatekeeper_min_chars: int = Field(default=12, ge=0)
+    memos_gatekeeper_timeout_seconds: float = Field(default=15.0, gt=0)
 
     # S3 / MinIO paired voice archive (optional)
     s3_endpoint: str = Field(default="")
@@ -186,6 +191,14 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return False
         return value
+
+    @field_validator("memos_gatekeeper_model", mode="before")
+    @classmethod
+    def _normalize_gatekeeper_model(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
 
     @field_validator("hy_memory_language", mode="before")
     @classmethod
