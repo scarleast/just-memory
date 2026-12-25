@@ -24,6 +24,10 @@ The system SHALL expose `POST /v1/webhooks/memos` authenticated by a per-user to
 - **WHEN** Memos posts a create or update webhook event for `memo.name = "memos/abc123"` with `creator = "users/scarleast"` and `state = "NORMAL"` using `scarleast`'s webhook token
 - **THEN** the system verifies creator ownership, routes the memo into `owner = "user:scarleast"`, `domain = "thought"`, preserves `tags` and `createTime`/`updateTime` metadata, and returns HTTP 200
 
+#### Scenario: Memos 26.x protobuf-JSON webhook enums and timestamps accepted
+- **WHEN** Memos 26.x posts a webhook whose `memo.visibility` and `memo.state` are protobuf integer enums (`1`/`2`/`3` or numeric strings) and whose `create_time` / `update_time` fields are `{"seconds": <unix>, "nanos": <optional>}` objects (or Unix timestamps)
+- **THEN** the parser normalizes `visibility` (`0/1 -> "PRIVATE"`, `2 -> "PROTECTED"`, `3 -> "PUBLIC"`), `state` (`0/1 -> "NORMAL"`, `2 -> "ARCHIVED"`), and timestamps to UTC ISO-8601 strings (`...Z`), processing active memos normally and cascade-deleting archived (`state = 2`) memos
+
 #### Scenario: Creator mismatch rejected on webhook
 - **WHEN** a webhook request authenticated with `user:scarleast`'s token delivers a payload whose `creator` is `users/partner`
 - **THEN** the system rejects the request with HTTP 403 Forbidden and writes nothing to `user:scarleast`'s memory

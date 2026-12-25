@@ -5,7 +5,43 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any, Literal
+
+_PROTO_VISIBILITY_MAP: dict[int, str] = {
+    0: "PRIVATE",
+    1: "PRIVATE",
+    2: "PROTECTED",
+    3: "PUBLIC",
+}
+
+_PROTO_STATE_MAP: dict[int, str] = {
+    0: "NORMAL",
+    1: "NORMAL",
+    2: "ARCHIVED",
+}
+
+
+def normalize_proto_timestamp(value: Any) -> str | None:
+    """Normalize Memos protobuf-JSON Timestamp dicts or Unix epochs to UTC ISO-8601 strings."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        raise ValueError(f"Unsupported timestamp boolean value: {value!r}")
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    if isinstance(value, dict):
+        if not value:
+            return None
+        if "seconds" in value and value["seconds"] is not None:
+            seconds = int(value["seconds"])
+            nanos = int(value.get("nanos") or 0)
+            epoch = seconds + nanos / 1_000_000_000
+            return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        raise ValueError(f"Unsupported protobuf Timestamp object: {value!r}")
+    raise ValueError(f"Unsupported timestamp type: {type(value).__name__}")
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -61,12 +97,29 @@ class MemosMemo(BaseModel):
     @field_validator("visibility", mode="before")
     @classmethod
     def _default_visibility(cls, value: Any) -> Any:
-        return "PRIVATE" if value is None else value
+        if value is None:
+            return "PRIVATE"
+        if isinstance(value, int) and not isinstance(value, bool):
+            return _PROTO_VISIBILITY_MAP.get(value, str(value))
+        if isinstance(value, str) and value.strip().isdigit():
+            return _PROTO_VISIBILITY_MAP.get(int(value.strip()), value.strip())
+        return value
 
     @field_validator("state", mode="before")
     @classmethod
     def _default_state(cls, value: Any) -> Any:
-        return "NORMAL" if value is None else value
+        if value is None:
+            return "NORMAL"
+        if isinstance(value, int) and not isinstance(value, bool):
+            return _PROTO_STATE_MAP.get(value, str(value))
+        if isinstance(value, str) and value.strip().isdigit():
+            return _PROTO_STATE_MAP.get(int(value.strip()), value.strip())
+        return value
+
+    @field_validator("create_time", "update_time", mode="before")
+    @classmethod
+    def _normalize_timestamps(cls, value: Any) -> Any:
+        return normalize_proto_timestamp(value)
 
     @field_validator("tags", "attachments", mode="before")
     @classmethod

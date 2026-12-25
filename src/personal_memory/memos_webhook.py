@@ -12,10 +12,10 @@ import time
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from personal_memory.auth import AuthenticationError, AuthorizationError, TokenPolicy
-from personal_memory.memos_client import MemosMemo, build_memo_ingest_item
+from personal_memory.memos_client import MemosMemo, build_memo_ingest_item, normalize_proto_timestamp
 from personal_memory.memos_gatekeeper import MemosGatekeeper, apply_quote_framing
 from personal_memory.service import MemoryGateway
 
@@ -65,6 +65,11 @@ class MemosWebhookPayload(BaseModel):
     creator: str | None = None
     create_time: str | None = Field(default=None, alias="createTime")
     memo: MemosMemo | None = None
+
+    @field_validator("create_time", mode="before")
+    @classmethod
+    def _normalize_create_time(cls, value: Any) -> Any:
+        return normalize_proto_timestamp(value)
 
 
 class MemosWebhookResult(BaseModel):

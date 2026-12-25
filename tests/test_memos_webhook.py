@@ -361,3 +361,81 @@ async def test_webhook_unknown_activity_type_ignored_and_malformed_body_rejected
             policy=policy,
             gateway=gateway,
         )
+
+
+@pytest.mark.asyncio
+async def test_webhook_protojson_enums_and_timestamps_compat(tmp_path: Path) -> None:
+    gateway = _make_gateway(tmp_path)
+    policy = TokenPolicy(
+        id="memos-scarleast",
+        secret=policy_secret if (policy_secret := _make_memos_policy().secret) else None,
+        owners=("user:scarleast",),
+        read_domains=(),
+        write_domains=("thought", "work"),
+        memos_creator="users/scarleast",
+    )
+
+    raw_created = {
+        "url": "http://personal-memory:8000/v1/webhooks/memos?token=***",
+        "activityType": "memos.memo.created",
+        "creator": "users/scarleast",
+        "memo": {
+            "name": "memos/proto1",
+            "creator": "users/scarleast",
+            "content": "最近在梳理容器安全运行时采集链路与性能测试计划 #技术/安全",
+            "visibility": 1,
+            "state": 1,
+            "tags": ["技术/安全"],
+            "property": {},
+            "create_time": {"seconds": 1798193396},
+            "update_time": {"seconds": 1798193396, "nanos": 500000000},
+        },
+    }
+    res_created = await handle_memos_webhook(raw_body=raw_created, policy=policy, gateway=gateway)
+    assert res_created.status == "created"
+    assert res_created.domain == "work"
+    assert res_created.memory_ids
+
+    from personal_memory.memos_webhook import parse_memos_webhook_payload
+
+    parsed_created = parse_memos_webhook_payload(raw_created)
+    assert parsed_created.memo is not None
+    assert parsed_created.memo.visibility == "PRIVATE"
+    assert parsed_created.memo.state == "NORMAL"
+    assert parsed_created.memo.is_normal is True
+    assert parsed_created.memo.create_time == "2026-12-25T10:09:56Z"
+    assert parsed_created.memo.update_time == "2026-12-25T10:09:56.500000Z"
+
+    parsed_protected = parse_memos_webhook_payload(
+        {
+            **raw_created,
+            "memo": {**raw_created["memo"], "visibility": 2, "state": "1"},
+        }
+    )
+    assert parsed_protected.memo is not None
+    assert parsed_protected.memo.visibility == "PROTECTED"
+    assert parsed_protected.memo.state == "NORMAL"
+
+    parsed_public = parse_memos_webhook_payload(
+        {
+            **raw_created,
+            "memo": {**raw_created["memo"], "visibility": 3, "state": 2},
+        }
+    )
+    assert parsed_public.memo is not None
+    assert parsed_public.memo.visibility == "PUBLIC"
+    assert parsed_public.memo.state == "ARCHIVED"
+    assert parsed_public.memo.is_normal is False
+
+    res_archived = await handle_memos_webhook(
+        raw_body={
+            **raw_created,
+            "activityType": "memos.memo.updated",
+            "memo": {**raw_created["memo"], "state": 2},
+        },
+        policy=policy,
+        gateway=gateway,
+    )
+    assert res_archived.action == "delete"
+    assert res_archived.status == "deleted"
+    assert res_archived.deleted_memory_ids == res_created.memory_ids

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Any
@@ -254,6 +255,7 @@ def create_app(
 
     @fastapi_app.exception_handler(WebhookPayloadError)
     async def _handle_webhook_payload_error(_: Request, exc: WebhookPayloadError) -> JSONResponse:
+        logging.getLogger(__name__).warning("Webhook payload error (422): %s", exc)
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     @fastapi_app.exception_handler(ValidationError)
