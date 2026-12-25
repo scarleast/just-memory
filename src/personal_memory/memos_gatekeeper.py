@@ -15,12 +15,17 @@ logger = logging.getLogger(__name__)
 
 FORCE_ALLOW_TAGS: frozenset[str] = frozenset({"入记忆", "memory"})
 
+BLACKLIST_ALLOW_SUBTAGS: tuple[str, ...] = (
+    "言论/感悟",
+)
+
 BLACKLIST_EXACT_OR_PREFIX_TAGS: tuple[str, ...] = (
     "不入记忆",
     "skip-memory",
     "nomemory",
-    "言论/段子",
-    "言论/词条",
+    "言论",
+    "金句",
+    "词条",
     "段子",
     "随想/梦境",
     "梦境",
@@ -139,16 +144,23 @@ def _extract_tag_domain(tags: Sequence[str]) -> str | None:
     return None
 
 
+def _is_blacklist_allow_subtag(tag: str) -> bool:
+    return any(_matches_rule_tag(tag, allow) for allow in BLACKLIST_ALLOW_SUBTAGS)
+
+
 def _has_quote_tag(tags: Sequence[str]) -> bool:
     return any(
         _matches_rule_tag(tag, rule)
         for tag in tags
+        if not _is_blacklist_allow_subtag(tag)
         for rule in QUOTE_FRAMING_PREFIX_TAGS
     )
 
 
 def _has_blacklist_tag(tags: Sequence[str]) -> str | None:
     for tag in tags:
+        if _is_blacklist_allow_subtag(tag):
+            continue
         for rule in BLACKLIST_EXACT_OR_PREFIX_TAGS:
             if _matches_rule_tag(tag, rule):
                 return tag

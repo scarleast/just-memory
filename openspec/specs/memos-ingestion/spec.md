@@ -43,12 +43,16 @@ The system SHALL route all Memos notes (regardless of whether Memos `visibility`
 The system SHALL evaluate incoming non-empty `NORMAL` Memos notes through a configurable two-stage gatekeeper before calling `gateway.ingest()`. Stage 1 SHALL apply deterministic rules with zero LLM cost; Stage 2 SHALL optionally run a lightweight AI classifier when `MEMOS_GATEKEEPER_AI_ENABLED=true`.
 
 #### Scenario: Force-allow tag overrides blacklist and AI rejection
-- **WHEN** a memo includes `#入记忆` or `#memory` alongside noisy/short content or a quote tag
+- **WHEN** a memo includes `#入记忆` or `#memory` alongside noisy/short content, a blacklisted `#言论` / `#言论/金句` tag, or a quote tag
 - **THEN** the gatekeeper allows ingestion (`stage = "force_allow"`), still applying tag-based domain routing and quote framing when relevant
 
 #### Scenario: Blacklist tags, onboarding boilerplate, and ultra-short check-ins are skipped
-- **WHEN** a memo carries a blacklisted tag (such as `#不入记忆`, `#言论/段子`, `#言论/词条`, `#随想/梦境`, `#账单`, or `#剪藏`), matches flomo onboarding boilerplate, or has fewer than `MEMOS_GATEKEEPER_MIN_CHARS` substantive characters after stripping tags, URLs, emoji placeholders, and punctuation
+- **WHEN** a memo carries a blacklisted tag (such as `#不入记忆`, `#言论` and its subtags except `#言论/感悟`, bare `#金句`, `#词条`, `#段子`, `#随想/梦境`, `#账单`, or `#剪藏`), matches flomo onboarding boilerplate, or has fewer than `MEMOS_GATEKEEPER_MIN_CHARS` substantive characters after stripping tags, URLs, emoji placeholders, and punctuation
 - **THEN** the webhook returns HTTP 200 with `status = "skipped"` and a `gatekeeper(rule/...)` detail without calling the memory engine
+
+#### Scenario: `#言论/感悟` subtag is exempted from `#言论` blacklist
+- **WHEN** a memo carries `#言论/感悟` (or a nested subtag such as `#言论/感悟/工作`) without any other blacklisted tag
+- **THEN** Stage 1 does NOT blacklist the memo and allows it to proceed through normal domain routing (defaulting to `thought`) and optional Stage-2 AI evaluation
 
 #### Scenario: Optional AI gatekeeper filters un-tagged bills, jokes, dreams, and pure quotes
 - **WHEN** `MEMOS_GATEKEEPER_AI_ENABLED=true` and Stage 1 does not reject the memo, and the AI classifier classifies it as `bill_or_receipt`, `joke`, `dream`, `trivial`, or `quote_only`
@@ -73,8 +77,12 @@ The system SHALL map Memos tags deterministically to memory domains (`#私密/*`
 The system SHALL prepend a clear non-first-person background framing note before sending quoted material or reading reflections to the memory extraction engine, while preserving the original tag metadata and adding `gatekeeper_stage`, `gatekeeper_kind`, and `gatekeeper_quoted` metadata fields.
 
 #### Scenario: Quote or reading reflection receives framing prefix
-- **WHEN** a memo carries `#言论/金句`, `#言论`, `#读书笔记`, `#摘抄`, or `#人物/*`, or is classified by AI as `reading_reflection` or `quote_with_reflection`
+- **WHEN** a memo carries `#读书笔记`, `#摘抄`, `#人物/*`, or force-allowed `#言论` / `#言论/金句` (excluding `#言论/感悟`), or is classified by AI as `reading_reflection` or `quote_with_reflection`
 - **THEN** the ingested `text` starts with the non-first-person framing prefix instructing the extractor not to treat quoted first-person text as the user's factual experience
+
+#### Scenario: `#言论/感悟` does not force Stage-1 quote framing
+- **WHEN** a memo carries `#言论/感悟` without `#读书笔记`, `#摘抄`, `#人物/*`, or other quote tags
+- **THEN** Stage 1 sets `needs_quote_framing = false` so personal reflections are extracted directly as the user's thoughts (while Stage-2 AI may still set `needs_quote_framing = true` if the text quotes others)
 
 ### Requirement: Edited memo downgraded to skipped triggers cascade delete
 The system SHALL cascade-delete previously ingested memories for `(owner, "memos", memo.name)` when an `update` webhook event is rejected by the gatekeeper (for example, adding `#不入记忆` or `#言论/段子` to an existing memo).

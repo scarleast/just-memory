@@ -59,8 +59,58 @@ async def test_rule_blacklist_boilerplate_short_and_force_allow() -> None:
     short_checkin = await gk.evaluate(content="好 #随想/生活 https://example.com [表情118]", tags=["随想/生活"])
     assert short_checkin.ingest is False and short_checkin.kind == "trivial"
 
+    bare_speech = await gk.evaluate(content="这是一句随手收藏的名人言论没有个人评论", tags=["言论"])
+    assert bare_speech.ingest is False and bare_speech.stage == "rule" and bare_speech.kind == "blacklisted"
+
+    speech_quote = await gk.evaluate(content="保持好奇，但也要允许自己笨拙地开始", tags=["言论/金句"])
+    assert speech_quote.ingest is False and speech_quote.stage == "rule" and speech_quote.kind == "blacklisted"
+
+    bare_quote = await gk.evaluate(content="不要让自己永远在为下一个更好的可能性做准备", tags=["金句"])
+    assert bare_quote.ingest is False and bare_quote.stage == "rule" and bare_quote.kind == "blacklisted"
+
+    bare_term = await gk.evaluate(content="奶头乐是指低成本令人着迷的娱乐内容", tags=["词条"])
+    assert bare_term.ingest is False and bare_term.stage == "rule" and bare_term.kind == "blacklisted"
+
+    speech_reflect = await gk.evaluate(
+        content="复盘最近的项目节奏，发现很多焦虑来自想一次做到满分",
+        tags=["言论/感悟"],
+    )
+    assert (
+        speech_reflect.ingest is True
+        and speech_reflect.domain == "thought"
+        and speech_reflect.needs_quote_framing is False
+    )
+
+    speech_reflect_nested = await gk.evaluate(
+        content="对这段时间沟通协作方式的自我反思与调整计划",
+        tags=["言论/感悟/工作"],
+    )
+    assert (
+        speech_reflect_nested.ingest is True
+        and speech_reflect_nested.domain == "thought"
+        and speech_reflect_nested.needs_quote_framing is False
+    )
+
+    speech_reflect_skip = await gk.evaluate(
+        content="复盘最近的项目节奏，但这句我不想进入记忆库",
+        tags=["言论/感悟", "不入记忆"],
+    )
+    assert speech_reflect_skip.ingest is False and speech_reflect_skip.kind == "blacklisted"
+
     forced = await gk.evaluate(content="去成都", tags=["入记忆", "言论/段子"])
     assert forced.ingest is True and forced.stage == "force_allow"
+
+    forced_speech = await gk.evaluate(
+        content="这是一句我很认同的名人名言，强制保留下来作为提醒",
+        tags=["言论", "入记忆"],
+    )
+    assert forced_speech.ingest is True and forced_speech.stage == "force_allow" and forced_speech.needs_quote_framing is True
+
+    forced_quote = await gk.evaluate(
+        content="保持好奇，但也要允许自己笨拙地开始",
+        tags=["言论/金句", "入记忆"],
+    )
+    assert forced_quote.ingest is True and forced_quote.stage == "force_allow" and forced_quote.needs_quote_framing is True
 
 
 async def test_tag_domain_routing_and_policy_clamping() -> None:
@@ -129,13 +179,13 @@ async def test_quote_framing_and_ai_gatekeeper_modes() -> None:
 
     pure_quote = await gk.evaluate(
         content="罗曼罗兰说世界上只有一种英雄主义就是看清生活真相后依然热爱生活",
-        tags=["言论/金句"],
+        tags=["读书笔记"],
     )
     assert pure_quote.ingest is False and pure_quote.kind == "quote_only"
 
     reflected = await gk.evaluate(
         content="罗曼罗兰说看清生活真相依然热爱生活，我今年经历低谷后才真正理解这句话",
-        tags=["言论/金句"],
+        tags=["读书笔记"],
     )
     assert reflected.ingest is True and reflected.needs_quote_framing is True
     framed = apply_quote_framing("正文内容", reflected)
@@ -202,7 +252,7 @@ async def test_webhook_routing_framing_and_update_cascade_delete(tmp_path: Path)
                 "name": "memos/quote1",
                 "creator": "users/scarleast",
                 "state": "NORMAL",
-                "content": "保持好奇，但也要允许自己笨拙地开始 #言论/金句",
+                "content": "保持好奇，但也要允许自己笨拙地开始 #读书笔记",
             },
         },
         policy=pol,
@@ -220,6 +270,33 @@ async def test_webhook_routing_framing_and_update_cascade_delete(tmp_path: Path)
     assert len(recs) == 1
     assert recs[0].normalized_text.startswith(QUOTE_FRAMING_PREFIX)
     assert recs[0].metadata["gatekeeper_quoted"] is True
+
+    reflected_wh = await handle_memos_webhook(
+        raw_body={
+            "activityType": "memos.memo.created",
+            "creator": "users/scarleast",
+            "memo": {
+                "name": "memos/reflect1",
+                "creator": "users/scarleast",
+                "state": "NORMAL",
+                "content": "最近复盘项目节奏，先跑通最小闭环反而比追求满分更稳 #言论/感悟",
+            },
+        },
+        policy=pol,
+        gateway=gw,
+        gatekeeper=gk,
+    )
+    assert reflected_wh.status == "created" and reflected_wh.domain == "thought"
+    reflect_recs = [
+        r
+        for r in gw.store.list_ingestion_records(
+            owner="user:scarleast", source_type="memos", status="active"
+        )
+        if r.source_ref == "memos/reflect1"
+    ]
+    assert len(reflect_recs) == 1
+    assert reflect_recs[0].metadata["gatekeeper_quoted"] is False
+    assert not reflect_recs[0].normalized_text.startswith(QUOTE_FRAMING_PREFIX)
 
     downgraded = await handle_memos_webhook(
         raw_body={
