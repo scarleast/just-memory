@@ -322,6 +322,132 @@ class MemoryEngine(Protocol):
     async def close(self) -> None: ...
 
 
+
+def _node_has_raw_sources(node: Any) -> bool:
+    """Return True when an L2 node carries explicit L1 raw source IDs."""
+    custom = getattr(node, "custom", None) or {}
+    if any(str(value) for value in (custom.get("source_raw_memory_ids") or [])):
+        return True
+    return bool(str(getattr(node, "source_raw_memory_id", "") or ""))
+
+
+def _install_hy_memory_s2_review_guard() -> bool:
+    """Align Hy-Memory System2Writer._mark_batch_reviewed with fact_source_keys.
+
+    Upstream hy-memory counts session_id as a fallback source inside
+    fact_source_keys(), while _mark_batch_reviewed() only counts raw L1 source
+    IDs. Pre-extracted facts (e.g. extracted_facts imports) have no L1 raw ID,
+    so s2_reviewed_source_count stays 0 and evolve() loops forever on the same
+    cluster. This wrapper runs the original method first and only bumps
+    s2_reviewed_source_count when it is strictly below len(fact_source_keys),
+    so it becomes a zero-write no-op once upstream fixes the bug.
+    """
+    try:
+        from hy_memory.pipelines.system2_agent import fact_source_keys
+        from hy_memory.pipelines.system2_writer import System2Writer
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory S2 review guard installation: %s", exc)
+        return False
+
+    orig = getattr(System2Writer, "_mark_batch_reviewed", None)
+    if orig is None:
+        logger.debug("Skipping hy-memory S2 review guard: _mark_batch_reviewed missing")
+        return False
+    if getattr(orig, "_pm_s2_source_count_guard", False):
+        return True
+
+    async def _guarded_mark_batch_reviewed(
+        self: Any,
+        batch: dict[str, Any],
+        vector_store: Any,
+        handled_node_ids: set[str] | None = None,
+    ) -> int:
+        updated = await orig(self, batch, vector_store, handled_node_ids=handled_node_ids)
+        for cluster in batch.get("clusters") or []:
+            for fact in cluster.get("facts") or []:
+                node_id = fact.get("node_id")
+                if not node_id:
+                    continue
+                if handled_node_ids is not None and node_id not in handled_node_ids:
+                    continue
+                try:
+                    node = await vector_store.get_by_id(node_id)
+                    if node is None:
+                        continue
+                    custom = dict(getattr(node, "custom", None) or {})
+                    if int(custom.get("s2_reviewed_count") or 0) <= 0:
+                        continue
+                    expected = len(fact_source_keys(node))
+                    current = int(custom.get("s2_reviewed_source_count") or 0)
+                    if current < expected:
+                        custom["s2_reviewed_source_count"] = expected
+                        await vector_store.update_payload(node_id, {"custom": custom})
+                except Exception as exc:
+                    logger.warning(
+                        "[S2] source count guard failed node_id=%s: %s",
+                        node_id,
+                        exc,
+                    )
+        return updated
+
+    _guarded_mark_batch_reviewed._pm_s2_source_count_guard = True  # type: ignore[attr-defined]
+    System2Writer._mark_batch_reviewed = _guarded_mark_batch_reviewed
+    return True
+
+
+def _reconcile_s2_reviewed_source_counts(
+    client: Any,
+    *,
+    owner: str,
+    domain: str,
+) -> int:
+    """Repair legacy raw-less L2 nodes stuck with s2_reviewed_source_count=0."""
+    loop_thread = getattr(client, "_loop_thread", None)
+    vector_store = getattr(client, "_vector_store", None)
+    if loop_thread is None or vector_store is None:
+        return 0
+    try:
+        from hy_memory.models.memory import MemoryLayer, MemoryStatus
+        from hy_memory.pipelines.system2_agent import fact_source_keys
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory S2 review reconciliation: %s", exc)
+        return 0
+
+    async def _reconcile() -> int:
+        l2_nodes = await vector_store.list_by_user(
+            user_id=owner,
+            agent_id=domain,
+            layers=[MemoryLayer.L2_FACT],
+            status_filter=[MemoryStatus.ACTIVE],
+            limit=10000,
+            with_vectors=False,
+        )
+        repaired = 0
+        for node in l2_nodes:
+            custom = dict(getattr(node, "custom", None) or {})
+            reviewed = int(custom.get("s2_reviewed_count") or 0)
+            evidenced = int(custom.get("s2_evidence_count") or 0)
+            if (reviewed > 0 or evidenced > 0) and custom.get("s2_reviewed_source_count") == 0:
+                if _node_has_raw_sources(node):
+                    continue
+                expected = len(fact_source_keys(node))
+                if expected > 0:
+                    custom["s2_reviewed_source_count"] = expected
+                    await vector_store.update_payload(node.node_id, {"custom": custom})
+                    repaired += 1
+        return repaired
+
+    repaired = int(loop_thread.run(_reconcile()))
+    if repaired > 0:
+        logger.info(
+            "Reconciled s2_reviewed_source_count for %d raw-less reviewed L2 node(s) (owner=%s, domain=%s)",
+            repaired,
+            owner,
+            domain,
+        )
+    return repaired
+
+
 class HyMemoryAdapter:
     """Async adapter wrapping Tencent Hunyuan's synchronous HyMemoryClient.
 
@@ -398,6 +524,7 @@ class HyMemoryAdapter:
             os.environ["MEMORY_DATA_DIR"] = str(self._settings.hy_memory_dir.resolve())
             from hy_memory import HyMemoryClient
 
+            _install_hy_memory_s2_review_guard()
             cfg = self.build_config_dict(self._settings, collection_name=self._collection_name)
             self._client = HyMemoryClient.from_config(cfg, mode=self._settings.hy_memory_mode)
         return self._client
@@ -767,6 +894,7 @@ class HyMemoryAdapter:
 
         def _sync_evolve() -> dict[str, Any]:
             client = self._get_client()
+            _reconcile_s2_reviewed_source_counts(client, owner=owner, domain=domain)
             return client.evolve(
                 user_id=owner,
                 agent_id=domain,

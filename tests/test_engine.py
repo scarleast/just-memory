@@ -16,6 +16,8 @@ from personal_memory.engine import (
     FakeMemoryEngine,
     HyMemoryAdapter,
     MemoryEngine,
+    _install_hy_memory_s2_review_guard,
+    _reconcile_s2_reviewed_source_counts,
 )
 
 
@@ -369,6 +371,124 @@ async def test_fake_memory_engine_v1_1_features() -> None:
     imported = await engine.import_user_memories(owner="user:a", nodes=exported["nodes"], require_empty=True)
     assert imported["imported_count"] == 1
 
+
+
+async def test_s2_review_guard_aligns_session_fallback_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from hy_memory.pipelines.system2_writer import System2Writer
+
+    # Reset to a clean original method so monkeypatch restores cleanly after test
+    orig_method = System2Writer._mark_batch_reviewed
+    monkeypatch.setattr(System2Writer, "_mark_batch_reviewed", orig_method)
+
+    assert _install_hy_memory_s2_review_guard() is True
+    wrapped = System2Writer._mark_batch_reviewed
+    assert _install_hy_memory_s2_review_guard() is True
+    assert System2Writer._mark_batch_reviewed is wrapped
+
+    class _FakeVectorStore:
+        def __init__(self, nodes: dict[str, Any]) -> None:
+            self.nodes = nodes
+            self.update_calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def get_by_id(self, node_id: str) -> Any:
+            return self.nodes.get(node_id)
+
+        async def update_payload(self, node_id: str, payload: dict[str, Any]) -> None:
+            self.update_calls.append((node_id, dict(payload)))
+            node = self.nodes[node_id]
+            if "custom" in payload:
+                node.custom = dict(payload["custom"])
+
+    # Case 1: raw-less extracted fact with session_id fallback
+    rawless = SimpleNamespace(
+        node_id="blog-1",
+        source_raw_memory_id="",
+        session_id="default_session",
+        custom={"s2_evidence_count": 1},
+    )
+    # Case 2: raw-backed fact (upstream already sets s2_reviewed_source_count=1)
+    raw_backed = SimpleNamespace(
+        node_id="voice-1",
+        source_raw_memory_id="raw-1",
+        session_id="default_session",
+        custom={"source_raw_memory_ids": ["raw-1"], "s2_evidence_count": 1},
+    )
+    store = _FakeVectorStore({"blog-1": rawless, "voice-1": raw_backed})
+    writer = object.__new__(System2Writer)
+    batch = {
+        "clusters": [
+            {"facts": [{"node_id": "blog-1"}, {"node_id": "voice-1"}]},
+        ]
+    }
+    await writer._mark_batch_reviewed(batch, store)
+
+    # Raw-less blog node must advance to s2_reviewed_source_count == 1
+    assert rawless.custom["s2_reviewed_count"] == 1
+    assert rawless.custom["s2_reviewed_source_count"] == 1
+    # Raw-backed voice node must trigger only upstream update (zero extra guard write)
+    voice_updates = [nid for nid, _ in store.update_calls if nid == "voice-1"]
+    assert len(voice_updates) == 1
+    assert raw_backed.custom["s2_reviewed_source_count"] == 1
+
+
+def test_reconcile_s2_reviewed_source_counts_only_repairs_stuck_rawless_nodes() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    class _FakeLoopThread:
+        def run(self, coro: Any) -> Any:
+            return asyncio.run(coro)
+
+    class _FakeVectorStore:
+        def __init__(self, nodes: list[Any]) -> None:
+            self.nodes = nodes
+            self.updated: list[str] = []
+
+        async def list_by_user(self, **kwargs: Any) -> list[Any]:
+            return list(self.nodes)
+
+        async def update_payload(self, node_id: str, payload: dict[str, Any]) -> None:
+            self.updated.append(node_id)
+            for node in self.nodes:
+                if node.node_id == node_id and "custom" in payload:
+                    node.custom = dict(payload["custom"])
+
+    stuck_blog = SimpleNamespace(
+        node_id="blog-stuck",
+        source_raw_memory_id="",
+        session_id="default_session",
+        custom={"s2_evidence_count": 1, "s2_reviewed_count": 9, "s2_reviewed_source_count": 0},
+    )
+    unreviewed_blog = SimpleNamespace(
+        node_id="blog-fresh",
+        source_raw_memory_id="",
+        session_id="default_session",
+        custom={"s2_evidence_count": 0, "s2_reviewed_count": 0, "s2_reviewed_source_count": 0},
+    )
+    raw_with_new_source = SimpleNamespace(
+        node_id="memos-updated",
+        source_raw_memory_id="raw-1",
+        session_id="default_session",
+        custom={
+            "source_raw_memory_ids": ["raw-1", "raw-2"],
+            "s2_evidence_count": 1,
+            "s2_reviewed_count": 1,
+            "s2_reviewed_source_count": 1,
+        },
+    )
+    store = _FakeVectorStore([stuck_blog, unreviewed_blog, raw_with_new_source])
+    client = SimpleNamespace(_loop_thread=_FakeLoopThread(), _vector_store=store)
+
+    repaired = _reconcile_s2_reviewed_source_counts(client, owner="user:a", domain="thought")
+    assert repaired == 1
+    assert store.updated == ["blog-stuck"]
+    assert stuck_blog.custom["s2_reviewed_source_count"] == 1
+    assert unreviewed_blog.custom["s2_reviewed_source_count"] == 0
+    assert raw_with_new_source.custom["s2_reviewed_source_count"] == 1
 
 
 @pytest.mark.skipif(
