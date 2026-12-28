@@ -13,7 +13,7 @@
 ## 3. REST, MCP, CLI & Guide Exposure
 
 - [ ] 3.1 Expose `/v1/state/snapshot` (GET/POST), `/v1/state/partner-weather` (GET), and `/v1/privacy/policy` (GET/PUT) in `src/personal_memory/api.py` and `src/personal_memory/service.py`, verifying HTTP 200/401/403/409 behavior and audit logs in `tests/test_api_state_privacy.py`.
-- [ ] 3.2 Expose `memory_state_snapshot`, `memory_partner_weather`, `memory_build_graph`, and `memory_sweep` in `src/personal_memory/mcp_server.py` and add CLI commands `state-snapshot`, `partner-weather`, and `privacy-policy` in `src/personal_memory/cli.py`; verify MCP tool introspection in `GET /guide` and unit tests in `tests/test_mcp_state_privacy.py` and `tests/test_guide.py`.
+- [ ] 3.2 Expose `state_snapshot`, `partner_weather`, `build_graph`, and `sweep` in `src/personal_memory/mcp_server.py` (`jmemory`) and add CLI commands `state-snapshot`, `partner-weather`, and `privacy-policy` in `src/personal_memory/cli.py`; verify MCP tool introspection in `GET /guide` and unit tests in `tests/test_mcp_state_privacy.py` and `tests/test_guide.py`.
 - [ ] 3.3 Update `README.md` and `docs/live-testing-handbook.md` with M2 state snapshot, privacy policy, and partner weather preview workflows, and verify documented CLI/REST examples execute cleanly.
 
 ## 4. Real-Data Calibration & Verification

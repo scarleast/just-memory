@@ -10,7 +10,7 @@ Hy-Memory (`hy-memory==2.0.17`) excels at extracting durable facts (L2), profile
 - Validate native Hy-Memory `ultra` + Kuzu graph baseline on LXC (`HY_MEMORY_MODE=ultra`, `HY_MEMORY_ENABLE_GRAPH=true`) before building complementary state synthesis.
 - Synthesize structured `7d` / `30d` Personal State Snapshots from `ingestion_records` + memories with mandatory `source_ref` evidence chains so users can verify accuracy and catch hallucinations.
 - Enforce a dual-layer privacy firewall (`private_full` vs `partner_weather`) directly in `personal-memory`'s governance/service layer, with default-deny cross-owner policies and per-domain toggles.
-- Achieve MCP parity for `memory_build_graph`, `memory_sweep`, `memory_state_snapshot`, and `memory_partner_weather` (auto-surfaced via `GET /guide` and `GET /llms.txt`).
+- Achieve MCP parity for `jmemory:build_graph`, `jmemory:sweep`, `jmemory:state_snapshot`, and `jmemory:partner_weather` (auto-surfaced via `GET /guide` and `GET /llms.txt`).
 
 **Non-Goals:**
 - Continuous real-time streaming event monitoring (snapshots refresh manually or on a daily/weekly schedule).
@@ -27,7 +27,7 @@ Hy-Memory (`hy-memory==2.0.17`) excels at extracting durable facts (L2), profile
    - Caching snapshots in SQLite guarantees zero-LLM-cost reads for M3/M4 conversational queries while supporting deterministic daily/weekly refreshes.
 3. **Separate Partner Authorization From Raw `TokenPolicy.owners`**:
    - A partner's Bearer token remains strictly scoped to `owners: ["user:partner"]` so it can NEVER call `/v1/memories/search` or `/v1/archives/text` on `user:scarleast`.
-   - Only `GET /v1/state/partner-weather` / `memory_partner_weather` checks `privacy_policies` for `target_owner` to verify that the caller's own `owner` is in `authorized_partners` and `partner_sharing_enabled == True`.
+   - Only `GET /v1/state/partner-weather` / `jmemory:partner_weather` checks `privacy_policies` for `target_owner` to verify that the caller's own `owner` is in `authorized_partners` and `partner_sharing_enabled == True`.
 4. **Traceability in Private Full View**:
    - Every item in `PrivateStateSnapshot` (`stressors`, `focus_areas`, `highlights`, `mood_signals`) carries `evidence_refs: list[str]` (verified against actual `source_ref` keys in the input window) so the owner can audit whether the "brain" is accurate or hallucinating.
 

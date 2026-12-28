@@ -10,7 +10,7 @@ Once M1 establishes continuous real-life inflows (Memos, Anker voice, AFFiNE not
 - **Dual-Layer Privacy Projection Firewall (`private_full` vs `partner_weather`)**:
   - Introduce a server-side projection layer separating the owner's **Private Full View** (detailed events, stressors, and raw `source_ref` citations) from the **Partner Weather View** (low-resolution state levels, communication-style cues, and anonymized support suggestions—strictly stripping raw quotes, financial figures, locations, and private venting).
   - Add owner-controlled per-domain sharing policy settings (default-deny for `emotion_private`, `finance`, and any unapproved domain) stored in SQLite (`app.db`) and enforced server-side before projection or partner read.
-- **Cognition & Projection Interface Parity**: Expose REST, Streamable HTTP MCP, and CLI endpoints for generating/reading state snapshots, reading authorized partner weather projections, managing sharing toggles, and triggering previously REST/CLI-only cognition operations (`memory_build_graph`, `memory_sweep`) via MCP.
+- **Cognition & Projection Interface Parity**: Expose REST, Streamable HTTP MCP (`jmemory`), and CLI endpoints for generating/reading state snapshots, reading authorized partner weather projections, managing sharing toggles, and triggering previously REST/CLI-only cognition operations (`build_graph`, `sweep`) via MCP.
 - **Zero-Code Prerequisite Check**: Document the LXC preflight verification of `HY_MEMORY_MODE=ultra` + `HY_MEMORY_ENABLE_GRAPH=true` so native System 2 evolution complements (rather than duplicates) windowed state snapshots.
 
 ## Capabilities
@@ -20,7 +20,7 @@ Once M1 establishes continuous real-life inflows (Memos, Anker voice, AFFiNE not
 - `privacy-projection`: Server-side dual-layer privacy firewall (`private_full` vs `partner_weather`) with owner-controlled per-domain sharing policies, strict raw-detail redaction, cross-owner authorization checks, and full audit logging.
 
 ### Modified Capabilities
-- `memory-interfaces`: Add REST, Streamable HTTP MCP, and CLI interfaces for state snapshots (`memory_state_snapshot`), partner weather reads (`memory_partner_weather`), privacy sharing preferences, and MCP parity for `memory_build_graph` and `memory_sweep`.
+- `memory-interfaces`: Add REST, Streamable HTTP MCP (`jmemory`), and CLI interfaces for state snapshots (`state_snapshot`), partner weather reads (`partner_weather`), privacy sharing preferences, and MCP parity for `build_graph` and `sweep`.
 
 ## Impact
 

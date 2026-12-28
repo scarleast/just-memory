@@ -16,18 +16,18 @@ The system SHALL expose Bearer-Token-authenticated REST endpoints at `GET /v1/st
 - **THEN** the system returns HTTP 200 containing only the redacted `partner_weather` projection and logs an audit entry
 
 ### Requirement: State snapshot, partner weather, and cognition MCP tools
-The system SHALL extend the remote Streamable HTTP MCP server at `/mcp` with `memory_state_snapshot`, `memory_partner_weather`, `memory_build_graph`, and `memory_sweep`, dynamically surfaced in `GET /guide` and `GET /llms.txt` and enforcing token and privacy policies.
+The system SHALL extend the remote Streamable HTTP MCP server (`jmemory`) at `/mcp` with `state_snapshot`, `partner_weather`, `build_graph`, and `sweep`, dynamically surfaced in `GET /guide` and `GET /llms.txt` and enforcing token and privacy policies.
 
 #### Scenario: AGY retrieves personal state snapshot via MCP
-- **WHEN** an authorized MCP client invokes `memory_state_snapshot(window="7d", refresh=False)`
+- **WHEN** an authorized MCP client invokes `jmemory:state_snapshot(window="7d", refresh=False)`
 - **THEN** the MCP server enforces owner read permissions and returns the owner's latest structured state snapshot with evidence citations
 
 #### Scenario: MCP tool triggers graph build or sweep under write policy
-- **WHEN** an authorized MCP client invokes `memory_build_graph` or `memory_sweep` while prerequisites (`HY_MEMORY_ENABLE_GRAPH=true` or `HY_MEMORY_MODE=ultra`) are enabled
+- **WHEN** an authorized MCP client invokes `jmemory:build_graph` or `jmemory:sweep` while prerequisites (`HY_MEMORY_ENABLE_GRAPH=true` or `HY_MEMORY_MODE=ultra`) are enabled
 - **THEN** the MCP server enforces write permissions and executes the requested cognition operation, returning structured summary metrics (or a clear precondition error when disabled)
 
 #### Scenario: Partner MCP client queries redacted partner weather
-- **WHEN** an authorized partner MCP client invokes `memory_partner_weather(target_owner="user:scarleast", window="7d")`
+- **WHEN** an authorized partner MCP client invokes `jmemory:partner_weather(target_owner="user:scarleast", window="7d")`
 - **THEN** the MCP server enforces the owner's privacy policy and returns only the redacted weather projection without leaking raw memories or source pointers
 
 ### Requirement: State snapshot and privacy operational CLI commands
