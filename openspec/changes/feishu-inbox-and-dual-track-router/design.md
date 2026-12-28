@@ -19,20 +19,29 @@ While the primary user runs Memos, AFFiNE, Anker 录音豆, and Qianji sync on s
 
 ## Decisions
 
-1. **Fast-Track / Slow-Track Decoupling with Shared Action Sinks (1-to-N Fan-Out)**:
+1. **Unified Three-Step Pipeline (`入口归一化 -> 意图与动作拆解 -> 4 种落法`) & Bounded Context**:
    ```text
-   Feishu Event (text/image/voice) --> Burst Debounce (1.5-3s) --> Fast Triage (<500ms)
-     |                                                              |-- risk high/critical -> Safe Interrupt
-     |                                                              |-- /note or Capture   -> Action Fan-Out (0..N):
-     |                                                              |     * bill_record -> Shared Qianji Sink (dedup + add_bill; NO direct memory write)
-     |                                                              |     * memory_note -> Gatekeeper + POST /v1/memories/ingest + Light Ack
-     |                                                              |-- /ask or Query      -> Tool-Use Agent (personal-memory + optional Qianji)
-     |                                                              +-- Converse           -> Sticky Emotion / General Agent
-     v
-   Session Idle (10-15m) or /done --> Slow-Track Async Committer
-                                      (Filter small talk -> Distill -> POST /v1/memories/ingest)
+   [Step 1: 入口归一化 (Pure Code, 0 LLM)]
+     Feishu Event (text/image/voice) --> 1.5-3s Burst Debounce + /note /ask /done bypass
+                                              |
+                                              v
+   [Step 2: 意图与动作拆解 (1 Lightweight Classifier, deepseek-flash ~300ms JSON)]
+     Inputs: bounded session state (idle/emotion/general) + recent 3-turn summary + input
+     Output: {risk_level, mode, actions: ["bill_record"?, "memory_note"?]}
+                                              |
+                                              v
+   [Step 3: 4 Execution / Drop Modes (Pure Python dispatch, 1 handler per turn)]
+     |-- risk high/critical   -> Safe Interrupt Template (0 extra LLM)
+     |-- Mode A (bill_record) -> Fixed 4-Step Qianji Workflow (extract -> query_bills dedup -> categorize -> add_bill)
+     |-- Mode B (memory_note) -> Plain HTTP POST /api/memos (reuses Memos webhook + gatekeeper + cascade edit/delete!)
+     |-- Mode C (query)       -> Read-Only Tool-Use Agent (personal-memory + optional Qianji; zero persistence)
+     +-- Mode D (converse)    -> Bounded Chat Agent (10-20 turns) -> on 15m idle or /done:
+                                 clear context + Async Close Function (filter small talk -> personal-memory
+                                 + optional AFFiNE note marked `source: feishu_reflection`)
    ```
-   - **Shared Sink Reuse Across All Branching Sources**: Any entry point (Feishu screenshots/voice, Memos bill screenshots intercepted by `memos_gatekeeper`, or future Anker voice expense mentions) can emit a `bill_record` action into the exact same shared Qianji sink. Because M1.2 (`qianji_digest`) is the single exclusive finance exporter into `personal-memory`, branching and converging across sources stays strictly acyclic and duplicate-free.
+   - **Zero Unbounded Context Growth**: Active Feishu chat sessions hold at most 10–20 turns and reset to `idle` after 15m inactivity or `/done`; long-term recall always comes from `personal-memory`.
+   - **Write-Through Reuse via Multi-Tenant Memos**: Because Memos 26.x natively supports per-user accounts (`users/scarleast`, `users/partner`) with isolated webhook tokens, writing short `memory_note` captures into each user's Memos account reuses `memos_gatekeeper.py`, avoids duplicate ingestion logic, and lets edits/deletions in Memos automatically cascade to `personal-memory`. Users without a Memos account fall back cleanly to `POST /v1/memories/ingest`.
+   - **Shared Sink Reuse Across All Branching Sources**: Any entry point (Feishu screenshots/voice, Memos bill screenshots intercepted by `memos_gatekeeper`, or future Anker voice expense mentions) can call the exact same fixed 4-step Qianji bookkeeping workflow. Because M1.2 (`qianji_digest`) is the single exclusive finance exporter into `personal-memory`, branching and converging stays strictly acyclic and duplicate-free.
 2. **Hysteresis on Session State Machine**:
    - Store lightweight per-user session state (`owner`, `mode`, `last_active_at`, `recent_turns`) in SQLite.
    - Entering `emotion_support` requires a moderate emotional signal; *leaving* `emotion_support` before timeout requires either `/done`, `/ask`, `/note`, or high-confidence topic shift (`>= 0.85`). This prevents factual follow-ups during venting from snapping into cold assistant replies.

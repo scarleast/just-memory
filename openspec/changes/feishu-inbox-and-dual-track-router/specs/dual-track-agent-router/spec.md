@@ -18,32 +18,32 @@ The fast-track router SHALL maintain per-user session state (`idle`, `emotion_su
 - **WHEN** a user in `emotion_support` sends `/ask 上周我记的 Docker 配置是什么` or clearly changes to an unrelated technical question with high confidence
 - **THEN** the router transitions out of `emotion_support` and dispatches the Query or general assistant handler cleanly
 
-### Requirement: Three-way fast-track intent dispatch and shared action sinks
-For non-high-risk turns, the fast-track router SHALL classify the interaction into Capture (extracting 1 or more typed actions such as `bill_record` dispatched to a shared Qianji bookkeeping sink or `memory_note` dispatched to `personal-memory`, with minimal confirmation), Converse (empathic emotional support or general assistant), or Query (Tool-Use retrieval across `personal-memory`, M2 state snapshots, and optional ledger tools).
+### Requirement: Three-way fast-track intent dispatch and four execution modes
+For non-high-risk turns, the lightweight decision classifier SHALL decompose the normalized input into Capture (`bill_record` dispatched to a fixed 4-step Qianji workflow; `memory_note` written through via HTTP to the user's Memos account so Memos' webhook and gatekeeper handle memory ingestion without duplication, falling back to direct `personal-memory` ingest only when Memos is unconfigured), Converse (bounded-window empathic or general agent), or Query (read-only Tool-Use retrieval).
 
-#### Scenario: Casual life capture receives minimal non-intrusive acknowledgment
-- **WHEN** a user in `idle` state sends a brief factual memo ("明天早上九点半开产品评审")
-- **THEN** the router dispatches a `memory_note` action, persists the note to the appropriate `personal-memory` domain, and replies with a concise acknowledgment or Feishu emoji reaction instead of lecturing or over-empathizing
+#### Scenario: Casual life capture writes through to Memos with minimal acknowledgment
+- **WHEN** a user in `idle` state with a configured Memos account sends a brief factual memo ("明天早上九点半开产品评审")
+- **THEN** the router dispatches a `memory_note` action that posts the note to the user's dedicated Memos account (`POST /api/memos`), lets Memos' existing webhook and gatekeeper handle `personal-memory` ingestion (avoiding duplicate writes), and replies with a concise acknowledgment or Feishu emoji reaction
 
-#### Scenario: Payment screenshot routes to shared Qianji sink without raw-receipt memory pollution
+#### Scenario: Payment screenshot routes to shared Qianji workflow without raw-receipt memory pollution
 - **WHEN** a user sends a non-CMB payment screenshot (e.g., WeChat Pay or Alipay) to the Feishu bot
-- **THEN** the router dispatches a `bill_record` action to the shared Qianji bookkeeping sink (performing dedup via `qianji:query_bills`, category resolution, and `add_bill`), replies with a concise booked confirmation, and writes zero raw receipt records directly into `personal-memory` (leaving finance memory ingestion exclusively to M1.2 periodic digests)
+- **THEN** the router dispatches a `bill_record` action to the fixed 4-step Qianji bookkeeping workflow (extracting fields, checking duplicates via `qianji:query_bills`, selecting category, and calling `add_bill`), replies with a concise booked confirmation, and writes zero raw receipt records directly into `personal-memory`
 
-#### Scenario: Multi-intent capture fans out to both Qianji and personal-memory
+#### Scenario: Multi-intent capture fans out to both Qianji and Memos/memory
 - **WHEN** a single captured message or voice transcription contains both a bill mention and a personal reflection ("刚冲动买了双 680 的鞋，其实是因为这周工作太压抑想发泄")
-- **THEN** the router dispatches the `bill_record` action to the shared Qianji sink and the `memory_note` reflection action to `personal-memory` independently without duplicating raw receipt details into memory
+- **THEN** the router dispatches the `bill_record` action to the shared Qianji workflow and the `memory_note` reflection action to Memos (or `personal-memory`) independently without duplicating raw receipt details into memory
 
-#### Scenario: Memory or state question uses Tool-Use retrieval
+#### Scenario: Memory or state question uses read-only Tool-Use retrieval without persisting
 - **WHEN** a user asks "我最近两周主要在焦虑什么？"
-- **THEN** the router dispatches Query, invokes the Tool-Use agent with `personal-memory` search and state snapshot tools scoped to that user's `owner`, and synthesizes a grounded answer
+- **THEN** the router dispatches Query, invokes the read-only Tool-Use agent with `personal-memory` search and state snapshot tools scoped to that user's `owner`, synthesizes a grounded answer, and writes nothing to Memos, AFFiNE, or `personal-memory`
 
-### Requirement: Slow-track asynchronous session commit and small-talk filtering
-The system SHALL evaluate completed conversational sessions asynchronously (triggered by idle timeout or `/done`) as a whole segment rather than per message, discarding ephemeral small talk and persisting distilled memories or structured notes into the user's appropriate `personal-memory` domain.
+### Requirement: Bounded session context and slow-track asynchronous session commit
+The system SHALL bound active conversational context to a sliding window of recent turns (10–20 turns) and SHALL clear the active session context on inactivity timeout or `/done`, asynchronously evaluating the closed segment to discard ephemeral small talk and persist distilled memories to `personal-memory` (plus an optional human-readable AFFiNE reflection note marked `source: feishu_reflection`).
 
 #### Scenario: Ephemeral greetings are filtered out without polluting memory
 - **WHEN** a short conversational session consists only of "在吗" / "测试一下" / "好的晚安" and times out
-- **THEN** the slow-track committer classifies the segment as ephemeral small talk and writes zero records to `personal-memory`
+- **THEN** the slow-track committer clears the session context, classifies the segment as ephemeral small talk, and writes zero records to `personal-memory` or AFFiNE
 
-#### Scenario: Substantive emotional session persists distilled memory after idle timeout
-- **WHEN** a multi-turn `emotion_support` session goes idle after the inactivity window
-- **THEN** the slow-track committer reviews the full session, extracts distilled facts/reflection summaries, and ingests them idempotently into `personal-memory` under the user's permitted domain
+#### Scenario: Substantive emotional session closes cleanly and persists reflection
+- **WHEN** a multi-turn `emotion_support` session goes idle after the inactivity window or receives `/done`
+- **THEN** the system resets active session context to prevent unbounded growth, extracts distilled memories into `personal-memory`, and optionally creates a readable AFFiNE reflection note carrying `source: feishu_reflection` so `affine-sync` skips re-extracting it

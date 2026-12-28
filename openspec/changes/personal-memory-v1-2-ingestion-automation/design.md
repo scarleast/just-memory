@@ -28,9 +28,9 @@ Two personal data inflows remain unautomated:
    - Anker 录音豆 requires native multimodal `.ogg` listening, speaker separation (`[本人]`/`[他人]`), and proper-noun correction (`芃芃`, `沥泉科技`); scheduled `agy -p` directly leverages AGY's proven audio comprehension with zero extra ASR infrastructure.
 2. **Official AFFiNE API Preflight Before Hardcoding GraphQL Fields**:
    - Before coding `affine_client.py`, verify the exact GraphQL `workspace.docs` query fields and Markdown retrieval path against `https://affine.gaficat.cn` using the existing AFFiNE Personal Access Token. If GraphQL returns doc IDs/timestamps while Markdown decoding is easiest via official AFFiNE MCP `read_document`, combine GraphQL listing with MCP `read_document` over HTTPS using the same PAT.
-3. **Anti-Loop Dedup Marker (`source: anker_voice`)**:
-   - Every AFFiNE note created by `sync-anker-voice` begins with a compact YAML-style metadata header containing `source: anker_voice` and `minute_token: <token>`.
-   - `affine-sync` inspects the header/top lines before ingestion and skips any document carrying `source: anker_voice`, preserving `anker_voice` speaker attribution as the single source of truth for recordings.
+3. **Anti-Loop & Web-Clipping Exclusion (`source: anker_voice`, `source: feishu_reflection`, and `剪藏`/`clip` Blacklist)**:
+   - Every AFFiNE note created by `sync-anker-voice` (or future M3 Feishu reflection notes) begins with a compact YAML-style metadata header containing `source: anker_voice` (or `source: feishu_reflection`).
+   - Because AFFiNE also holds third-party web clippings ("存进工具 ≠ 必须进记忆"), `affine-sync` enforces a configurable blacklist (default tags/collections/markers: `剪藏`, `clip`, `skip-memory`, `#不入记忆`) so clipped external articles stay safely in AFFiNE without polluting the owner's personal memory profile.
 4. **Domain Default (`affine -> notes`)**:
    - Extend `DEFAULT_SOURCE_DOMAIN_MAP` in `src/personal_memory/router.py` with `"affine": "notes"` (overridable via `--domain` or `AFFINE_DEFAULT_DOMAIN`, and constrained by `TokenPolicy.write_domains`). Keeping `notes` distinct from `thought` (Memos) and `voice` (Anker) makes future M2 per-domain privacy toggles straightforward.
 5. **Ephemeral Scheduled Runner Pattern**:

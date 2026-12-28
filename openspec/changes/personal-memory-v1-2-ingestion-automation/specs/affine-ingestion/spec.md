@@ -11,12 +11,16 @@ The system SHALL synchronize documents from a self-hosted official AFFiNE worksp
 - **WHEN** `personal-memory affine-sync` runs again after only one document's content or `updatedAt` timestamp changed
 - **THEN** unmodified documents are skipped via `updatedAt` checkpoint or `content_hash` idempotency with zero redundant LLM extraction calls, while the modified document replaces its stale derived memories
 
-### Requirement: Anti-loop exclusion of Anker voice archive notes
-The system SHALL skip AFFiNE documents carrying the canonical voice-archive provenance marker (`source: anker_voice` in frontmatter or header metadata) during `affine-sync` so recordings already ingested through `anker_voice` are never extracted a second time.
+### Requirement: Anti-loop and web-clipping exclusion in affine-sync
+The system SHALL skip AFFiNE documents carrying generated-archive provenance markers (`source: anker_voice` or `source: feishu_reflection`) as well as third-party web clippings matching configurable blacklist tags, collections, or frontmatter markers (defaulting to `剪藏`, `clip`, `skip-memory`, `#不入记忆`) so voice archives are not duplicated and external articles do not pollute personal memories.
 
 #### Scenario: Voice archive note in AFFiNE is skipped by affine-sync
-- **WHEN** `personal-memory affine-sync` encounters an AFFiNE document containing the `source: anker_voice` provenance marker
-- **THEN** the syncer skips the document, increments the `skipped` counter with reason `anker_voice_archive`, and writes no duplicate memory under `source_type = "affine"`
+- **WHEN** `personal-memory affine-sync` encounters an AFFiNE document containing the `source: anker_voice` or `source: feishu_reflection` provenance marker
+- **THEN** the syncer skips the document, increments the `skipped` counter with reason `generated_archive`, and writes no duplicate memory under `source_type = "affine"`
+
+#### Scenario: Web-clipped third-party article is excluded from personal memory
+- **WHEN** `personal-memory affine-sync` encounters an AFFiNE document tagged or categorized under `剪藏` or `clip` (or marked `skip-memory`)
+- **THEN** the syncer skips the document, increments the `skipped` counter with reason `web_clipping_blacklist`, and leaves the clipped article intact in AFFiNE without writing third-party content into `personal-memory`
 
 ### Requirement: AFFiNE sync failure isolation and checkpoint persistence
 The system SHALL isolate per-document fetch or ingestion failures during `affine-sync` so one unreadable or empty document does not abort the batch, and SHALL persist incremental sync checkpoints only for successfully processed documents.

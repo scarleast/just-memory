@@ -8,7 +8,7 @@
 
 ## 2. AFFiNE Incremental Sync Client & CLI (`affine-sync`)
 
-- [ ] 2.1 Implement `src/personal_memory/affine_client.py` supporting paginated GraphQL doc listing, Markdown fetching, `source: anker_voice` anti-loop marker detection, per-doc error isolation, and checkpoint persistence; verify with mocked HTTP unit tests in `tests/test_affine_sync.py`.
+- [ ] 2.1 Implement `src/personal_memory/affine_client.py` supporting paginated GraphQL doc listing, Markdown fetching, generated-archive (`source: anker_voice`/`source: feishu_reflection`) and configurable web-clipping (`剪藏`/`clip`/`skip-memory`) blacklist exclusion, per-doc error isolation, and checkpoint persistence; verify with mocked HTTP unit tests in `tests/test_affine_sync.py`.
 - [ ] 2.2 Implement `personal-memory affine-sync` in `src/personal_memory/cli.py` supporting both remote HTTPS ingest (`POST /v1/memories/ingest` — safe alongside live Docker container) and local gateway ingest, `--full` / `--since` / `--dry-run` / `--json` flags; verify with CLI tests in `tests/test_affine_sync.py` and `uv run pytest tests/test_affine_sync.py`.
 - [ ] 2.3 Document `affine-sync` usage and LXC cron/systemd timer template in `README.md` and `docs/live-testing-handbook.md`, and verify the documented `--dry-run --json` command executes cleanly against `https://affine.gaficat.cn`.
 
