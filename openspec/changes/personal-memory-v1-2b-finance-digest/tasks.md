@@ -8,7 +8,7 @@
 ## 2. Qianji MCP Client Bridge & CLI Command
 
 - [ ] 2.1 Implement Qianji MCP client call (`trigger_sync`, `summarize_bills`, `query_bills`) and `personal-memory finance-digest-sync` CLI subcommand supporting `--period week|month`, `--book`, `--threshold`, `--dry-run`, and remote HTTPS posting to `POST /v1/memories/ingest`; verify with mocked MCP/HTTP tests in `tests/test_finance_digest.py`.
-- [ ] 2.2 Document dedicated write-only `qianji-digest-*` token setup in `config/tokens.example.yaml`, `.env.example`, and host-152 weekly/monthly schedule integration alongside `152:/home/weipeiru/projects/qianji-cmb-sync` in `docs/live-testing-handbook.md`; verify `--dry-run --json` against live `qianji` MCP on host 152.
+- [ ] 2.2 Document dedicated write-only `qianji-digest-*` token setup in `config/tokens.example.yaml`, `.env.example`, and LXC weekly/monthly schedule deployment alongside the already-running LXC `qianji-cmb-sync daemon` and `qianji-mcp` containers in `docs/live-testing-handbook.md`; verify `--dry-run --json` against live `qianji-mcp` on LXC.
 
 ## 3. End-to-End Verification
 

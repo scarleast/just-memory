@@ -110,7 +110,7 @@
 | 数据源 | 承载方式 / 宿主机 | 同步机制 | 目标 `domain` | 当前接入状态 | 下一步缺口 |
 | --- | --- | --- | --- | --- | --- |
 | **Memos 笔记** (`https://memos.gaficat.cn`) | LXC + `personal-memory` | `POST /v1/webhooks/memos` 实时增量 + `memos-backfill` 历史回填；内置两层门卫（规则 + 可选 AI）与标签分域路由（`bc735fd`/`8f36bba`/`fba5c25`） | 按标签分域（`thought` / `work` / `health` / `finance` / `emotion_private`） | **已上线（核心已通）**：LXC 已有 79 条记忆，Webhook 与两层门卫代码已合入 `main` | 核验 LXC 生产环境 Memos 后台 Webhook 投递健康度与 `MEMOS_GATEKEEPER_AI_ENABLED` 开关状态（M1.1） |
-| **账单 / 钱迹** (`152:/home/weipeiru/projects/qianji-cmb-sync`) | 本机 `152` 容器化 `agy -p` runner + `qianji` MCP | 每日定时从 Gmail 拉取招行账单/交易通知，自动去重、退款处理并同步入钱迹账本 `喵家开销`，配 Certimate 163 SMTP 异常告警 | `finance` | **上游采集已实现**：账单采集与钱迹同步已在 `152` 稳定跑通；**尚未写入 `personal-memory`** | 新增定期财务摘要任务，从 `qianji` MCP 汇总周/月分类消费与显著大额支出入库 `domain: finance`（避免逐笔小额流水污染记忆）（M1.2） |
+| **账单 / 钱迹** (源码 `152:/home/weipeiru/projects/qianji-cmb-sync`，**已部署于 LXC**) | LXC Docker 容器 (`qianji-cmb-sync daemon` 内置每日 21:00 定时任务 + `qianji-mcp:8080`) | 容器化 ephemeral `agy -p` 每日定时从 Gmail 拉取招行账单/交易通知，自动去重、退款处理并同步入钱迹账本 `喵家开销`，配 Certimate 163 SMTP 异常告警 | `finance` | **上游采集与 LXC 定时同步已上线运行**：每日自动同步钱迹已跑通；**尚未将摘要写入 `personal-memory`** | 在 LXC 新增定期财务摘要任务，直连同机 Docker 内网 `qianji-mcp` 汇总周/月分类消费与显著大额支出入库 `domain: finance`（避免逐笔小额流水污染记忆）（M1.2） |
 | **安克录音豆** (飞书妙记 -> MinIO S3 -> `personal-memory`) | `lark-cli` + AGY Skill `sync-anker-voice` + MinIO `https://s3.gaficat.cn` | 飞书妙记仅作 `.ogg` 音频中转 -> AGY 原生听写与说话人隔离 -> S3 成对归档 `.ogg`/`.md` -> MCP `memory_save` | `voice` | **手动链路已跑通**：LXC 已有 81 条记忆与 18 份 S3 成对归档，支持 `memory_get_archive` 跨主机溯源 | ① 复用 `qianji-cmb-sync` 的容器化 ephemeral `agy -p` 模式实现定时无人值守同步与认证过期告警；② 同步创建 AFFiNE 人读版录音笔记（附 S3 链接并打 `source: anker_voice` 防重抽标记）（M1.1） |
 | **AFFiNE 笔记** (`https://affine.gaficat.cn`) | 自托管 AFFiNE + 官方 AFFiNE MCP | 规划：官方 GraphQL 分页枚举全量/增量 `updatedAt` 文档 -> 拉取 Markdown 正文 -> `content_hash` 幂等入库 | `notes`（可配置/支持标签覆盖） | **尚未接入**（仅已配置官方 AFFiNE MCP，缺少全量列表与同步器） | 实现 `personal-memory affine-sync` CLI 与定时任务，跳过带 `source: anker_voice` 标记的录音归档页防重复入库（M1.1） |
 | **个人博客 (`blog`)** | 历史导入 | 一次性/按需批量导入 | `thought` / `work` | **已历史回填**：LXC 已有 167 条记忆 | 非高频活水源，按需手动补充即可 |
@@ -125,10 +125,10 @@
 - **Change 1.1：`personal-memory-v1-2-ingestion-automation`**（优先启动）
   - 实现 `personal-memory affine-sync`（对接官方 `affine.gaficat.cn` GraphQL 文档枚举 + Markdown 正文读取，`source_type="affine"`、`source_ref="affine:doc:<doc_id>"`，默认路由 `notes`，自动跳过 `source: anker_voice` 归档页）。
   - 升级 `.agents/skills/sync-anker-voice/SKILL.md`：在保留 MinIO S3 `.ogg`/`.md` 成对归档与 `voice` 记忆抽取的基础上，新增创建 AFFiNE 人读版录音笔记（附 S3 链接 + `source: anker_voice` 防重抽标记）。
-  - 参考 `152:/home/weipeiru/projects/qianji-cmb-sync` 的 ephemeral `agy -p` + OAuth 回写 + 告警模式，提供录音豆定期无人值守运行封装与 `lark-cli` 登录态失效告警。
+  - 参考 `qianji-cmb-sync`（源码 `152:/home/weipeiru/projects/qianji-cmb-sync`，已在 LXC 部署为容器化 `daemon`）的 ephemeral `agy -p` + 内置定时守护进程 + OAuth 回写 + Certimate SMTP 告警模式，提供录音豆 LXC 无人值守定期运行封装与 `lark-cli` 登录态失效告警。
   - 补充 Memos Webhook 生产巡检与就绪度检查清单。
 - **Change 1.2：`personal-memory-v1-2b-finance-digest`**
-  - 对接本机 `152` 现有 `qianji-cmb-sync` / `qianji` MCP（`summarize_bills` / `query_bills`），定期产出周/月消费趋势、分类占比与显著大额支出摘要，按 `source_type="qianji_digest"`、`domain="finance"` 幂等写入 `personal-memory`（跳过逐笔小额流水，保持与 Memos 账单黑名单一致的高信噪比原则）。
+  - 在 LXC 上直连已部署的 `qianji-mcp`（上游 `qianji-cmb-sync daemon` 已每日 21:00 定时保持钱迹数据最新），调用 `summarize_bills` / `query_bills` 定期产出周/月消费趋势、分类占比与显著大额支出摘要，按 `source_type="qianji_digest"`、`domain="finance"` 幂等写入同机 LXC 的 `personal-memory`（跳过逐笔小额流水，保持与 Memos 账单黑名单一致的高信噪比原则）。
 - **里程碑验收标准**：连续无人值守运行 1 周，Memos、录音豆、AFFiNE、账单四路新增数据自动、去重、可溯源地进入 `https://memory.gaficat.cn/`。
 
 ---

@@ -2,14 +2,14 @@
 
 ## Context
 
-Host `152` (`/home/weipeiru/projects/qianji-cmb-sync`) already runs a containerized ephemeral `agy -p` workflow every evening at 21:00 that pulls CMB credit/debit card emails from Gmail, deduplicates and reconciles refunds (including Android ADB UI refunds), and keeps the Qianji ledger (`喵家开销`) fresh via `qianji` MCP (`http://qianji-mcp:8080/mcp`). Meanwhile, `personal-memory`'s Memos gatekeeper intentionally excludes raw `#账单` / receipt noise. Feeding high-signal periodic financial digests (not raw receipts) into `domain = "finance"` bridges this existing pipeline into the personal cognitive hub cleanly.
+`qianji-cmb-sync` (source repo at `152:/home/weipeiru/projects/qianji-cmb-sync`) is **already deployed live on LXC** as a containerized `qianji-cmb-sync daemon` running daily at 21:00 (`Asia/Shanghai`). It pulls CMB credit/debit card emails from Gmail, deduplicates and reconciles refunds (including Android ADB UI refunds), and keeps the Qianji ledger (`喵家开销`) fresh via the co-located `qianji-mcp` service (`http://qianji-mcp:8080/mcp`). Meanwhile, `personal-memory`'s Memos gatekeeper intentionally excludes raw `#账单` / receipt noise. Feeding high-signal periodic financial digests (not raw receipts) into `domain = "finance"` bridges this live LXC pipeline into the co-located `personal-memory` hub cleanly.
 
 ## Goals / Non-Goals
 
 **Goals:**
 - Ingest weekly and monthly aggregated financial summaries from Qianji into `personal-memory` (`domain = "finance"`) with zero duplicate entries across reruns.
 - Capture spending trends, top categories, refund adjustments, and notable large expenses so M2 state snapshots can detect financial stress or major life events.
-- Reuse the existing `qianji` MCP server and host-152 alerting conventions without modifying daily CMB transaction sync logic.
+- Reuse the live LXC `qianji-mcp` service and Certimate SMTP alerting conventions without modifying daily CMB transaction sync logic in `qianji-cmb-sync`.
 
 **Non-Goals:**
 - Modifying CMB email parsing or ADB refund automation in `qianji-cmb-sync`.

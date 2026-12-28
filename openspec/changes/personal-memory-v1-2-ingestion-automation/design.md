@@ -2,7 +2,7 @@
 
 ## Context
 
-`personal-memory` currently has live Memos 26.x webhook/backfill ingestion (with two-stage gatekeeper & tag routing in `memos_gatekeeper.py`) and a manual AGY skill (`sync-anker-voice`) that downloads `.ogg` audio from Feishu Minutes, uploads paired `.ogg` + `.md` archives to MinIO/S3, and calls MCP `memory_save`. Meanwhile, `152:/home/weipeiru/projects/qianji-cmb-sync` already proves a reliable production pattern for scheduled `agy -p` execution on LXC/host 152 (ephemeral `HOME`, atomic OAuth token sync-back, `--print-timeout`, `ALERT:` line extraction, and Certimate 163 SMTP alerting).
+`personal-memory` currently has live Memos 26.x webhook/backfill ingestion (with two-stage gatekeeper & tag routing in `memos_gatekeeper.py`) and a manual AGY skill (`sync-anker-voice`) that downloads `.ogg` audio from Feishu Minutes, uploads paired `.ogg` + `.md` archives to MinIO/S3, and calls MCP `memory_save`. Meanwhile, `qianji-cmb-sync` (source at `152:/home/weipeiru/projects/qianji-cmb-sync`, already deployed live on LXC as `qianji-cmb-sync daemon`) proves a reliable production pattern for scheduled containerized `agy -p` execution on LXC (built-in Python scheduler daemon, ephemeral `HOME`, atomic OAuth token sync-back, `--print-timeout`, `ALERT:` line extraction, and Certimate 163 SMTP alerting).
 
 Two personal data inflows remain unautomated:
 1. Self-hosted AFFiNE notes (`https://affine.gaficat.cn`) — currently accessed only via the official AFFiNE MCP, which exposes `doc_search`/`read_document`/`create_document`/`update_document`/`update_document_meta` but lacks a full document listing tool.
