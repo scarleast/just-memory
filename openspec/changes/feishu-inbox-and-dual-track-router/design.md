@@ -19,17 +19,20 @@ While the primary user runs Memos, AFFiNE, Anker 录音豆, and Qianji sync on s
 
 ## Decisions
 
-1. **Fast-Track / Slow-Track Decoupling**:
+1. **Fast-Track / Slow-Track Decoupling with Shared Action Sinks (1-to-N Fan-Out)**:
    ```text
-   Feishu Event --> Burst Debounce (1.5-3s) --> Fast Triage (<500ms)
-     |                                            |-- risk high/critical -> Safe Interrupt
-     |                                            |-- /note or Capture   -> Ingest + Light Ack/Reaction
-     |                                            |-- /ask or Query      -> personal-memory Search/Snapshot
-     |                                            +-- Converse           -> Sticky Emotion / General Agent
+   Feishu Event (text/image/voice) --> Burst Debounce (1.5-3s) --> Fast Triage (<500ms)
+     |                                                              |-- risk high/critical -> Safe Interrupt
+     |                                                              |-- /note or Capture   -> Action Fan-Out (0..N):
+     |                                                              |     * bill_record -> Shared Qianji Sink (dedup + add_bill; NO direct memory write)
+     |                                                              |     * memory_note -> Gatekeeper + POST /v1/memories/ingest + Light Ack
+     |                                                              |-- /ask or Query      -> Tool-Use Agent (personal-memory + optional Qianji)
+     |                                                              +-- Converse           -> Sticky Emotion / General Agent
      v
    Session Idle (10-15m) or /done --> Slow-Track Async Committer
                                       (Filter small talk -> Distill -> POST /v1/memories/ingest)
    ```
+   - **Shared Sink Reuse Across All Branching Sources**: Any entry point (Feishu screenshots/voice, Memos bill screenshots intercepted by `memos_gatekeeper`, or future Anker voice expense mentions) can emit a `bill_record` action into the exact same shared Qianji sink. Because M1.2 (`qianji_digest`) is the single exclusive finance exporter into `personal-memory`, branching and converging across sources stays strictly acyclic and duplicate-free.
 2. **Hysteresis on Session State Machine**:
    - Store lightweight per-user session state (`owner`, `mode`, `last_active_at`, `recent_turns`) in SQLite.
    - Entering `emotion_support` requires a moderate emotional signal; *leaving* `emotion_support` before timeout requires either `/done`, `/ask`, `/note`, or high-confidence topic shift (`>= 0.85`). This prevents factual follow-ups during venting from snapping into cold assistant replies.

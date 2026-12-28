@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Zero-install Feishu Bot event intake and owner identity binding
-The system SHALL receive direct messages (text, voice audio, and forwarded messages) from a Feishu Bot over long-connection event intake so family members require no Tailscale or self-hosted client setup, and SHALL map each verified Feishu `open_id` strictly to a single configured `personal-memory` `owner` and Bearer token while rejecting unbound senders.
+The system SHALL receive direct messages (text, images including payment screenshots, voice audio, and forwarded messages) from a Feishu Bot over long-connection event intake so family members require no Tailscale or self-hosted client setup, and SHALL map each verified Feishu `open_id` strictly to a single configured `personal-memory` `owner` and Bearer token while rejecting unbound senders.
 
 #### Scenario: Bound family member sends direct message in Feishu
 - **WHEN** a family member whose Feishu `open_id` is bound to `owner = "user:partner"` sends a text or voice message to the bot

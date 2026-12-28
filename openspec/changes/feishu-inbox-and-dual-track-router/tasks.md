@@ -10,7 +10,7 @@
 
 - [ ] 2.1 Implement SQLite-backed per-user session state store (`idle`, `emotion_support`, `general_chat`, turn buffer, inactivity expiry) and hysteresis transition logic; verify factual follow-up stickiness and explicit topic-switch exits with unit tests.
 - [ ] 2.2 Implement orthogonal safety risk triage (`low`/`medium`/`high`/`critical` aligned with `Risk_Safety_Strategy_v0.1.md`) and `deepseek-flash` structured Capture/Converse/Query classifier; verify high-risk short-circuiting on all 5 core safety test cases (`self_harm`, `domestic_violence`, `revenge`, `stalking`, `shame_hopelessness`).
-- [ ] 2.3 Implement Capture handler (silent `POST /v1/memories/ingest` + lightweight ack/reaction), Converse handlers (`emotion_support` vs `general_assistant` specialist prompts), and Query handler (`memory_search` + M2 `state/snapshot` synthesis); verify each branch with mocked `personal-memory` tests.
+- [ ] 2.3 Implement multi-action Capture dispatcher (shared `bill_record -> Qianji` sink with dedup via `qianji:query_bills`, category lookup, `add_bill`, and booked confirmation without raw-receipt memory writes; `memory_note -> personal-memory` with lightweight ack/reaction; 1-to-N fan-out support), Converse handlers (`emotion_support` vs `general_assistant`), and Tool-Use Query handler (`memory_search` + M2 `state/snapshot` + optional ledger lookup); verify every branch and multi-intent fan-out with mocked unit tests.
 
 ## 3. Slow-Track Async Session Committer & Deployment
 

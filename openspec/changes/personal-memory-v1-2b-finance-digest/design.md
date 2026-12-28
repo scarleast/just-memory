@@ -26,8 +26,9 @@
    - Prefer deterministic Python aggregation over `qianji` MCP `summarize_bills` / `query_bills` JSON outputs (computing exact totals, category shares, MoM/WoW deltas, and filtering expenses `>= FINANCE_NOTABLE_EXPENSE_THRESHOLD`, e.g., `500 CNY`), then render a crisp Chinese Markdown summary fed into `POST /v1/memories/ingest` (or `extracted_facts`) so arithmetic is 100% exact and never hallucinated by an LLM.
 3. **Router Default**:
    - Add `"qianji_digest": "finance"` to `DEFAULT_SOURCE_DOMAIN_MAP` in `src/personal_memory/router.py`, while allowing explicit override within `TokenPolicy.write_domains`.
-4. **Dedicated Minimal-Privilege Token**:
+4. **Dedicated Minimal-Privilege Token & Exclusive Finance Memory Exporter Invariant**:
    - Mint a write-only `qianji-digest-scarleast` token in `config/tokens.yaml` (`owners: ["user:scarleast"]`, `read_domains: []`, `write_domains: ["finance"]`) following least privilege.
+   - Establish `qianji_digest` as the **single exclusive publisher of financial/spending memories** into `personal-memory`: regardless of whether an expense entered Qianji via CMB email (`qianji-cmb-sync`), Feishu payment screenshot, Memos bill screenshot, or future Anker voice expense capture, upstream entry points write only to Qianji and never directly emit raw receipt memories.
 
 ## Risks / Trade-offs
 
