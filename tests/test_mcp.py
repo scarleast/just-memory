@@ -118,23 +118,23 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
                         tools_result = await session.list_tools()
                         tool_names = {tool.name for tool in tools_result.tools}
                         assert tool_names == {
-                            "memory_save",
-                            "memory_search",
-                            "memory_list",
-                            "memory_update",
-                            "memory_delete",
-                            "memory_delete_by_source",
-                            "memory_profile",
-                            "memory_evolve",
-                            "memory_stats",
-                            "memory_history",
-                            "memory_recent_history",
-                            "memory_get_archive",
+                            "save",
+                            "search",
+                            "list",
+                            "update",
+                            "delete",
+                            "delete_by_source",
+                            "profile",
+                            "evolve",
+                            "stats",
+                            "history",
+                            "recent_history",
+                            "get_archive",
                         }
 
                         # 1. Generic memory_save + idempotency
                         save_res = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "memos",
                                 "source_ref": "memos/mcp-1",
@@ -149,7 +149,7 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
                         mem_id = saved["memory_ids"][0]
 
                         repeat_res = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "memos",
                                 "source_ref": "memos/mcp-1",
@@ -161,7 +161,7 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
 
                         # 2. Structured anker_voice memory_save preserving speaker separation & raw_ref
                         voice_res = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "anker_voice",
                                 "source_ref": "lark:doxcnMcpVoice001",
@@ -190,7 +190,7 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
 
                         # 3. memory_search recalls voice memory with raw_ref intact
                         search_res = await session.call_tool(
-                            "memory_search",
+                            "search",
                             {"query": "向量库 单机 分布式", "domains": ["voice"], "limit": 5},
                         )
                         assert search_res.is_error is False
@@ -204,7 +204,7 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
                         assert "[他人] 同事A：希望直接上线分布式集群" in hit["content"]
 
                         # 4. memory_list filters by source_type
-                        list_res = await session.call_tool("memory_list", {"source_type": "memos"})
+                        list_res = await session.call_tool("list", {"source_type": "memos"})
                         assert list_res.is_error is False
                         listed = _extract_tool_payload(list_res)
                         assert listed["count"] == 1
@@ -212,7 +212,7 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
 
                         # 5. memory_update corrects individual memory
                         upd_res = await session.call_tool(
-                            "memory_update",
+                            "update",
                             {"memory_id": mem_id, "content": "I prefer washed Ethiopian pour-over coffee."},
                         )
                         assert upd_res.is_error is False
@@ -220,13 +220,13 @@ async def test_mcp_full_tool_lifecycle_and_voice_raw_ref(tmp_path: Path) -> None
                         assert updated_payload["content"] == "I prefer washed Ethiopian pour-over coffee."
 
                         # 6. memory_delete removes individual memory
-                        del_res = await session.call_tool("memory_delete", {"memory_id": mem_id})
+                        del_res = await session.call_tool("delete", {"memory_id": mem_id})
                         assert del_res.is_error is False
                         assert _extract_tool_payload(del_res)["deleted"] is True
 
                         # 7. memory_delete_by_source cascades voice memory deletion
                         del_src_res = await session.call_tool(
-                            "memory_delete_by_source",
+                            "delete_by_source",
                             {"source_type": "anker_voice", "source_ref": "lark:doxcnMcpVoice001"},
                         )
                         assert del_src_res.is_error is False
@@ -256,7 +256,7 @@ async def test_mcp_policy_denials_and_voice_validation_error(tmp_path: Path) -> 
 
                         # Invalid voice payload returns structured MCP error and persists nothing
                         bad_voice = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "anker_voice",
                                 "source_ref": "lark:doxcnBad",
@@ -273,7 +273,7 @@ async def test_mcp_policy_denials_and_voice_validation_error(tmp_path: Path) -> 
                         assert store.get_ingestion_by_source("user:scarleast", "anker_voice", "lark:doxcnBad") is None
 
                         seeded = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "manual",
                                 "source_ref": "voice/protected-1",
@@ -296,7 +296,7 @@ async def test_mcp_policy_denials_and_voice_validation_error(tmp_path: Path) -> 
                 ):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
-                        denied_search = await session.call_tool("memory_search", {"query": "Protected"})
+                        denied_search = await session.call_tool("search", {"query": "Protected"})
                         assert denied_search.is_error is True
                         assert "AuthorizationError" in _extract_error_text(denied_search)
 
@@ -309,7 +309,7 @@ async def test_mcp_policy_denials_and_voice_validation_error(tmp_path: Path) -> 
                 async with streamable_http_client("http://testserver/mcp", http_client=thought_http) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
-                        denied_del = await session.call_tool("memory_delete", {"memory_id": voice_mem_id})
+                        denied_del = await session.call_tool("delete", {"memory_id": voice_mem_id})
                         assert denied_del.is_error is True
                         assert "AuthorizationError" in _extract_error_text(denied_del)
 
@@ -323,7 +323,7 @@ async def test_mcp_policy_denials_and_voice_validation_error(tmp_path: Path) -> 
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         cross_owner = await session.call_tool(
-                            "memory_search",
+                            "search",
                             {"query": "Protected", "owner": "user:scarleast"},
                         )
                         assert cross_owner.is_error is True
@@ -372,7 +372,7 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
 
                         # 1. memory_save with extracted_facts + language
                         ext_res = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "agent",
                                 "source_ref": "agent/mcp-1",
@@ -388,7 +388,7 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
 
                         # Mutually exclusive extracted_facts + text rejected
                         bad_ext = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "agent",
                                 "source_ref": "agent/mcp-bad",
@@ -401,7 +401,7 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
 
                         # 2. Advanced memory_search + layer field
                         srch = await session.call_tool(
-                            "memory_search",
+                            "search",
                             {
                                 "query": "咖啡",
                                 "domains": ["thought"],
@@ -429,7 +429,7 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
                             )
                         )
                         lst = await session.call_tool(
-                            "memory_list",
+                            "list",
                             {"layers": ["l6_schema"], "statuses": ["active"], "with_evolution": True},
                         )
                         assert lst.is_error is False
@@ -439,32 +439,32 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
                         assert lst_data["items"][0]["evolution"] == [{"event": "CREATE"}]
 
                         # 4. memory_profile & memory_stats
-                        prof = await session.call_tool("memory_profile", {})
+                        prof = await session.call_tool("profile", {})
                         assert prof.is_error is False
                         assert _extract_tool_payload(prof)["profile"] == {"role": "builder"}
 
-                        stats = await session.call_tool("memory_stats", {})
+                        stats = await session.call_tool("stats", {})
                         assert stats.is_error is False
                         assert _extract_tool_payload(stats)["active_records"] == 1
 
                         # 5. memory_history & memory_recent_history
-                        await session.call_tool("memory_update", {"memory_id": first_id, "content": "喜欢浅烘手冲咖啡"})
-                        hist = await session.call_tool("memory_history", {"memory_id": first_id})
+                        await session.call_tool("update", {"memory_id": first_id, "content": "喜欢浅烘手冲咖啡"})
+                        hist = await session.call_tool("history", {"memory_id": first_id})
                         assert hist.is_error is False
                         assert [e["event"] for e in _extract_tool_payload(hist)["entries"]] == ["ADD", "UPDATE"]
 
-                        rec_hist = await session.call_tool("memory_recent_history", {"limit": 10})
+                        rec_hist = await session.call_tool("recent_history", {"limit": 10})
                         assert rec_hist.is_error is False
                         assert len(_extract_tool_payload(rec_hist)["entries"]) >= 2
 
                         # 6. memory_evolve precondition in pro -> error; ultra -> ok
-                        ev_pro = await session.call_tool("memory_evolve", {"domain": "thought"})
+                        ev_pro = await session.call_tool("evolve", {"domain": "thought"})
                         assert ev_pro.is_error is True
                         assert "PreconditionError" in _extract_error_text(ev_pro)
 
                         engine.mode = "ultra"
                         ev_ultra = await session.call_tool(
-                            "memory_evolve",
+                            "evolve",
                             {"domain": "thought", "max_batches": 1, "language": "zh-Hans"},
                         )
                         assert ev_ultra.is_error is False
@@ -472,7 +472,7 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
 
                         # 7. memory_get_archive: owned voice archive succeeds, unowned fails without S3 read
                         v_save = await session.call_tool(
-                            "memory_save",
+                            "save",
                             {
                                 "source_type": "anker_voice",
                                 "source_ref": "lark:minute:mcpdemo",
@@ -489,14 +489,14 @@ async def test_mcp_v1_1_tools_cognition_observability_and_archive(tmp_path: Path
                         assert v_save.is_error is False
 
                         denied_arch = await session.call_tool(
-                            "memory_get_archive",
+                            "get_archive",
                             {"uri": "s3://personal-memory/secrets/other.txt"},
                         )
                         assert denied_arch.is_error is True
                         assert "AuthorizationError" in _extract_error_text(denied_arch)
                         assert fake_s3.calls == []
 
-                        ok_arch = await session.call_tool("memory_get_archive", {"uri": md_uri})
+                        ok_arch = await session.call_tool("get_archive", {"uri": md_uri})
                         assert ok_arch.is_error is False
                         assert _extract_tool_payload(ok_arch)["content"] == "# MCP Archive\n\nVerified text."
     finally:

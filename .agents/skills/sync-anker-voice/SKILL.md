@@ -14,7 +14,7 @@ Incrementally discover Anker 录音豆 recordings using **Feishu Minutes (飞书
 strictly as a temporary raw-audio relay (zero reliance on paid Feishu transcription
 DOCX exports), listen natively via `read_file` (`AudioOptions`), archive the
 structured Markdown + original `.ogg` pair permanently in **MinIO/S3**, ingest
-speaker-attributed cognitive memories into `personal-memory` via MCP (`memory_save`)
+speaker-attributed cognitive memories into `personal-memory` via MCP (`jmemory:save`)
 with S3 provenance pointers, and immediately delete temporary `/tmp` audio files.
 
 ## Prerequisites & CLI Resolution
@@ -33,7 +33,7 @@ with S3 provenance pointers, and immediately delete temporary `/tmp` audio files
 2. **Resolve `personal-memory` CLI** (for S3 archive operations):
    - From `/home/weipeiru/projects/personal-memory`, use `uv run personal-memory ...` or `.venv/bin/personal-memory ...`.
    - Optional preflight check before syncing: `uv run personal-memory s3-check --json`.
-3. **Confirm `personal-memory` MCP tools are available** (`memory_list`, `memory_save`, `memory_search`, `memory_update`, `memory_delete`, `memory_delete_by_source`, `memory_get_archive`, plus v1.1 `memory_profile`, `memory_evolve`, `memory_stats`, `memory_history`, `memory_recent_history`).
+3. **Confirm `personal-memory` MCP tools are available** (`jmemory:list`, `jmemory:save`, `jmemory:search`, `jmemory:update`, `jmemory:delete`, `jmemory:delete_by_source`, `jmemory:get_archive`, plus v1.1 `jmemory:profile`, `jmemory:evolve`, `jmemory:stats`, `jmemory:history`, `jmemory:recent_history`).
 4. **Never print secrets** (Bearer tokens, `.env` values, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, or Feishu credentials).
 
 ## Workflow
@@ -70,7 +70,7 @@ Each recording's canonical idempotency key (`source_ref`) is:
 
 ### Step 2 — Skip Already-Synced Recordings
 
-Call MCP `memory_list`:
+Call MCP `jmemory:list`:
 ```json
 {
   "source_type": "anker_voice",
@@ -190,7 +190,7 @@ Parse the returned `VoiceArchiveResult` JSON:
 
 ### Step 7 — Ingest via MCP & Immediately Clean Up `/tmp`
 
-1. Call MCP `memory_save` with S3 `.md` in `voice_payload.raw_ref` and S3 `.ogg` + Minute info in `metadata`:
+1. Call MCP `jmemory:save` with S3 `.md` in `voice_payload.raw_ref` and S3 `.ogg` + Minute info in `metadata`:
    ```json
    {
      "source_type": "anker_voice",
@@ -237,19 +237,19 @@ Present a compact summary table (without leaking secrets or dumping full verbati
 |---|---|---|---|---|---|---|---|
 | ... | `solo_memo` | `2026-10-13T08:49:54+08:00` | `11m38s` | `created` | `6` memories | `s3://.../....md` | `s3://.../....ogg` |
 
-If any extracted memory needs adjustment, correct it with `memory_update(memory_id, content)` or remove it via `memory_delete(memory_id)` / `memory_delete_by_source(source_type="anker_voice", source_ref="lark:minute:<token>")`.
+If any extracted memory needs adjustment, correct it with `jmemory:update(memory_id, content)` or remove it via `jmemory:delete(memory_id)` / `jmemory:delete_by_source(source_type="anker_voice", source_ref="lark:minute:<token>")`.
 
 ## Provenance Retrieval (回查归档)
 
 Whenever a recalled voice memory needs verification against full context or original audio:
 
-1. **Read the permanent Markdown archive cross-host via MCP (preferred for remote AGY)** — uses `raw_ref.url` (or `raw_ref.doc_token`) returned by `memory_search` / `memory_list` over HTTPS with server-side ownership verification and **no local CLI or S3 credentials required**:
+1. **Read the permanent Markdown archive cross-host via MCP (preferred for remote AGY)** — uses `raw_ref.url` (or `raw_ref.doc_token`) returned by `jmemory:search` / `jmemory:list` over HTTPS with server-side ownership verification and **no local CLI or S3 credentials required**:
    ```json
    {
      "uri": "<raw_ref.url>"
    }
    ```
-   Call MCP tool `memory_get_archive(uri="<raw_ref.url>")` (or REST `GET /v1/archives/text?uri=<raw_ref.url>`).
+   Call MCP tool `jmemory:get_archive(uri="<raw_ref.url>")` (or REST `GET /v1/archives/text?uri=<raw_ref.url>`).
 2. **Local CLI alternative for Markdown** (when operating directly on the host with `.env` S3 credentials):
    ```bash
    cd /home/weipeiru/projects/personal-memory && \

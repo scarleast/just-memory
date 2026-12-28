@@ -20,18 +20,18 @@ SECRET_WHSEC = "whsec_c3VwZXItc2VjcmV0LXdob29rLWtleQ=="
 PRIVATE_MEMORY_TEXT = "Ultra private user diary entry that must never appear in guide."
 
 EXPECTED_MCP_TOOLS = {
-    "memory_save",
-    "memory_search",
-    "memory_list",
-    "memory_update",
-    "memory_delete",
-    "memory_delete_by_source",
-    "memory_profile",
-    "memory_evolve",
-    "memory_stats",
-    "memory_history",
-    "memory_recent_history",
-    "memory_get_archive",
+    "save",
+    "search",
+    "list",
+    "update",
+    "delete",
+    "delete_by_source",
+    "profile",
+    "evolve",
+    "stats",
+    "history",
+    "recent_history",
+    "get_archive",
 }
 
 
@@ -147,7 +147,7 @@ def test_forwarded_headers_render_external_https_urls(guide_client: TestClient) 
     jdata = guide_client.get("/guide?format=json", headers=fwd_headers).json()
     assert jdata["base_url"] == "https://memory.gaficat.cn"
     assert jdata["mcp"]["url"] == "https://memory.gaficat.cn/mcp"
-    assert jdata["mcp"]["client_config"]["mcpServers"]["personal-memory"]["url"] == "https://memory.gaficat.cn/mcp"
+    assert jdata["mcp"]["client_config"]["mcpServers"]["jmemory"]["url"] == "https://memory.gaficat.cn/mcp"
 
     llms = guide_client.get("/llms.txt", headers=fwd_headers)
     assert llms.status_code == 200
@@ -169,10 +169,10 @@ def test_all_12_mcp_tools_dynamically_introspected_and_zero_secrets_leaked(guide
         assert f"`{tool_name}`" in md_text
         assert f"`{tool_name}`" in llms_text
 
-    # Verify parameter introspection (e.g. memory_search requires query; memory_save has extracted_facts)
+    # Verify parameter introspection (e.g. search requires query; save has extracted_facts)
     by_name = {tool["name"]: tool for tool in jdata["mcp"]["tools"]}
-    assert "query" in by_name["memory_search"]["required"]
-    save_param_names = {p["name"] for p in by_name["memory_save"]["parameters"]}
+    assert "query" in by_name["search"]["required"]
+    save_param_names = {p["name"] for p in by_name["save"]["parameters"]}
     assert {"source_type", "source_ref", "text", "extracted_facts", "voice_payload", "language"} <= save_param_names
 
     # STRICT SECURITY: Zero secrets, token IDs, or private user memory contents leaked

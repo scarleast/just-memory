@@ -34,26 +34,26 @@ The system SHALL expose unauthenticated `GET /health` and Bearer-Token-authentic
 - **THEN** the system writes via the pre-extracted path under `write_domains` enforcement and returns HTTP 200 with `status` and linked `memory_ids`
 
 ### Requirement: Remote Streamable HTTP MCP server
-The system SHALL expose a Bearer-Token-authenticated Streamable HTTP MCP endpoint at `/mcp` enforcing caller owner/domain allowlists over HTTPS, providing tools for `memory_save`, `memory_search`, `memory_list`, `memory_update`, `memory_delete`, `memory_delete_by_source`, `memory_profile`, `memory_evolve`, `memory_stats`, `memory_history`, `memory_recent_history`, and `memory_get_archive`.
+The system SHALL expose a Bearer-Token-authenticated Streamable HTTP MCP endpoint at `/mcp` (server name `jmemory`) enforcing caller owner/domain allowlists over HTTPS, providing concise tools for `save`, `search`, `list`, `update`, `delete`, `delete_by_source`, `profile`, `evolve`, `stats`, `history`, `recent_history`, and `get_archive`.
 
 #### Scenario: AGY searches personal memory via remote MCP
-- **WHEN** an MCP client connects to `/mcp` with a valid Bearer Token and invokes `memory_search` with a query and optional `domains`, `search_mode`, `intention_limit`, `created_after`, `layers`, `queries`, or `rerank` filters
+- **WHEN** an MCP client connects to `/mcp` with a valid Bearer Token and invokes `search` with a query and optional `domains`, `search_mode`, `intention_limit`, `created_after`, `layers`, `queries`, or `rerank` filters
 - **THEN** the MCP server enforces the token's `read_domains` policy and returns structured memory items with content, domain, layer, timestamps, and `source_ref` pointers
 
 #### Scenario: AGY saves an analyzed record via remote MCP
-- **WHEN** an MCP client invokes `memory_save` with content (or structured voice payload), `source_type`, `source_ref`, and optional `domain`, `tags`, and `language`
+- **WHEN** an MCP client invokes `save` with content (or structured voice payload), `source_type`, `source_ref`, and optional `domain`, `tags`, and `language`
 - **THEN** the MCP server routes the write through the governance layer and returns the ingestion status (`created`, `updated`, or `unchanged`) and linked memory IDs
 
 #### Scenario: AGY saves pre-extracted facts via remote MCP
-- **WHEN** an MCP client invokes `memory_save` with `extracted_facts = ["事实一"]` (without `text` or `voice_payload`), `source_type`, and `source_ref`
+- **WHEN** an MCP client invokes `save` with `extracted_facts = ["事实一"]` (without `text` or `voice_payload`), `source_type`, and `source_ref`
 - **THEN** the MCP server writes via the pre-extracted path under `write_domains` enforcement and returns ingestion status and linked memory IDs
 
 #### Scenario: MCP tool call blocked by token policy
-- **WHEN** an MCP client invokes `memory_delete` for a memory outside its token's `write_domains`
+- **WHEN** an MCP client invokes `delete` for a memory outside its token's `write_domains`
 - **THEN** the MCP server returns a clear authorization error without modifying stored data
 
 #### Scenario: AGY inspects engine-layer evolution or recent history via MCP
-- **WHEN** an MCP client invokes `memory_list(layers=["l6_schema"], with_evolution=True)` or `memory_recent_history(limit=20)`
+- **WHEN** an MCP client invokes `list(layers=["l6_schema"], with_evolution=True)` or `recent_history(limit=20)`
 - **THEN** the MCP server enforces `read_domains` and returns structured engine-layer items or recent mutation entries without exposing unauthorized owners or domains
 
 ### Requirement: Operational CLI commands

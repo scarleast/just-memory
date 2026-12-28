@@ -209,7 +209,7 @@ Add the server to your AGY MCP client configuration (`~/.gemini/config/mcp_confi
 ```json
 {
   "mcpServers": {
-    "personal-memory": {
+    "jmemory": {
       "type": "streamable-http",
       "url": "https://memory.gaficat.cn/mcp",
       "headers": {
@@ -220,22 +220,22 @@ Add the server to your AGY MCP client configuration (`~/.gemini/config/mcp_confi
 }
 ```
 
-### Exposed MCP Tools (12 Tools)
+### Exposed MCP Tools (12 Tools, prefixed as `jmemory:<tool>` in AGY)
 
 | Tool | Signature & Purpose |
 | --- | --- |
-| `memory_save` | `(source_type="manual", source_ref=None, text=None, content=None, extracted_facts=None, owner=None, domain=None, tags=None, recorded_at=None, metadata=None, voice_payload=None, language=None)` — Ingest raw text, structured `anker_voice` payload, or pre-extracted `extracted_facts` (mutually exclusive) |
-| `memory_search` | `(query, owner=None, domains=None, limit=10, min_score=0.0, search_mode="default", intention_limit=0, created_after=None, layers=None, queries=None, rerank=True)` — Semantic search across permitted `read_domains` (returns `items` with `layer`, `source_ref`, `recorded_at`, `tags`, `raw_ref`, `metadata`) |
-| `memory_list` | `(owner=None, domains=None, source_type=None, source_ref=None, layers=None, statuses=None, with_evolution=False, limit=50, offset=0)` — Default v1 SQLite provenance list; switches to engine-layer view with `layer`/`status`/`evolution` when `layers`, `statuses`, or `with_evolution=True` is set |
-| `memory_update` | `(memory_id, content)` — Correct an individual memory within caller's `write_domains` |
-| `memory_delete` | `(memory_id)` — Delete an individual memory within caller's `write_domains` |
-| `memory_delete_by_source` | `(source_type, source_ref, owner=None)` — Cascade-delete all memories derived from `(owner, source_type, source_ref)` |
-| `memory_profile` | `(owner=None)` — Fetch assembled L0 personal profile and basic info (zero LLM cost) |
-| `memory_evolve` | `(owner=None, domain=None, max_batches=None, language=None)` — Manually trigger one System 2 cognitive evolution cycle (requires `HY_MEMORY_MODE=ultra`) |
-| `memory_stats` | `(owner=None)` — Policy-scoped governance & engine memory statistics |
-| `memory_history` | `(memory_id)` — Chronological mutation history for a single authorized `memory_id` |
-| `memory_recent_history` | `(owner=None, domains=None, limit=50)` — Reverse-chronological recent mutation history across permitted `read_domains` |
-| `memory_get_archive` | `(uri)` — Ownership-verified cross-host read of an archived S3/MinIO `.md` document (no client-side S3 keys required) |
+| `save` | `(source_type="manual", source_ref=None, text=None, content=None, extracted_facts=None, owner=None, domain=None, tags=None, recorded_at=None, metadata=None, voice_payload=None, language=None)` — Ingest raw text, structured `anker_voice` payload, or pre-extracted `extracted_facts` (mutually exclusive) |
+| `search` | `(query, owner=None, domains=None, limit=10, min_score=0.0, search_mode="default", intention_limit=0, created_after=None, layers=None, queries=None, rerank=True)` — Semantic search across permitted `read_domains` (returns `items` with `layer`, `source_ref`, `recorded_at`, `tags`, `raw_ref`, `metadata`) |
+| `list` | `(owner=None, domains=None, source_type=None, source_ref=None, layers=None, statuses=None, with_evolution=False, limit=50, offset=0)` — Default v1 SQLite provenance list; switches to engine-layer view with `layer`/`status`/`evolution` when `layers`, `statuses`, or `with_evolution=True` is set |
+| `update` | `(memory_id, content)` — Correct an individual memory within caller's `write_domains` |
+| `delete` | `(memory_id)` — Delete an individual memory within caller's `write_domains` |
+| `delete_by_source` | `(source_type, source_ref, owner=None)` — Cascade-delete all memories derived from `(owner, source_type, source_ref)` |
+| `profile` | `(owner=None)` — Fetch assembled L0 personal profile and basic info (zero LLM cost) |
+| `evolve` | `(owner=None, domain=None, max_batches=None, language=None)` — Manually trigger one System 2 cognitive evolution cycle (requires `HY_MEMORY_MODE=ultra`) |
+| `stats` | `(owner=None)` — Policy-scoped governance & engine memory statistics |
+| `history` | `(memory_id)` — Chronological mutation history for a single authorized `memory_id` |
+| `recent_history` | `(owner=None, domains=None, limit=50)` — Reverse-chronological recent mutation history across permitted `read_domains` |
+| `get_archive` | `(uri)` — Ownership-verified cross-host read of an archived S3/MinIO `.md` document (no client-side S3 keys required) |
 
 ---
 
@@ -310,8 +310,8 @@ Anker 录音豆 recordings do **not** depend on paid Feishu transcription DOCX e
    <prefix>/YYYY/MM/YYYY-MM-DD_HHMMSS_<minute_token>.md
    <prefix>/YYYY/MM/YYYY-MM-DD_HHMMSS_<minute_token>.ogg
    ```
-3. MCP `memory_save` stores `source_ref="lark:minute:<minute_token>"` (for idempotent Feishu Minutes dedup), `raw_ref={"provider": "s3", "doc_token": "<md_key>", "url": "s3://<bucket>/<md_key>"}`, and `metadata.audio_s3_uri` pointing to the archived `.ogg`.
-4. Temporary audio under `/tmp` is deleted immediately. Remote AGY clients retrieve the archived `.md` cross-host over HTTPS via MCP `memory_get_archive(uri="<raw_ref.url>")` (or `GET /v1/archives/text?uri=...`, ownership-verified with zero client S3 credentials); local operators can also use `personal-memory s3-get <s3_uri>` (for Markdown) or `personal-memory s3-get <audio_s3_uri> --output /tmp/check.ogg` (for raw audio).
+3. MCP `jmemory:save` stores `source_ref="lark:minute:<minute_token>"` (for idempotent Feishu Minutes dedup), `raw_ref={"provider": "s3", "doc_token": "<md_key>", "url": "s3://<bucket>/<md_key>"}`, and `metadata.audio_s3_uri` pointing to the archived `.ogg`.
+4. Temporary audio under `/tmp` is deleted immediately. Remote AGY clients retrieve the archived `.md` cross-host over HTTPS via MCP `jmemory:get_archive(uri="<raw_ref.url>")` (or `GET /v1/archives/text?uri=...`, ownership-verified with zero client S3 credentials); local operators can also use `personal-memory s3-get <s3_uri>` (for Markdown) or `personal-memory s3-get <audio_s3_uri> --output /tmp/check.ogg` (for raw audio).
 
 ---
 

@@ -259,20 +259,20 @@ def create_mcp_server(
     """Create the Personal Memory MCPServer exposing all 12 governed memory tools."""
     effective_runtime = runtime or MCPRuntime(gateway=gateway, auth_service=auth_service)
     mcp = MCPServer(
-        name="personal-memory",
-        title="Personal Memory Service",
+        name="jmemory",
+        title="Just Memory Service",
         instructions=(
-            "Multi-tenant personal cognitive memory server. "
+            "Multi-tenant personal cognitive memory server (just-memory / jmemory). "
             "Every tool enforces server-side Bearer Token owner/domain policies. "
             "For Anker voice recordings, pass source_type='anker_voice' with structured voice_payload "
             "separating my_points from other_points and preserving raw_ref. "
-            "Use memory_get_archive to retrieve owned S3 provenance Markdown documents cross-host."
+            "Use get_archive to retrieve owned S3 provenance Markdown documents cross-host."
         ),
         version="0.1.0",
     )
 
     @mcp.tool(
-        name="memory_save",
+        name="save",
         description=(
             "Save or update a personal memory (generic text, pre-extracted facts via extracted_facts, "
             "or structured anker_voice payload). Returns ingestion status ('created', 'updated', or 'unchanged') "
@@ -320,7 +320,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_search",
+        name="search",
         description=(
             "Search personal memories semantically within the caller token's authorized read_domains. "
             "Supports optional search_mode ('default'|'agentic'), intention_limit (L7 intentions), "
@@ -369,7 +369,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_list",
+        name="list",
         description=(
             "List stored memories within the caller token's authorized read_domains. "
             "Optionally filter by owner, domains, source_type, source_ref, or pass engine-layer "
@@ -417,7 +417,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_update",
+        name="update",
         description="Update the text content of an individual memory by memory_id within caller write_domains.",
     )
     async def memory_update(
@@ -438,7 +438,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_delete",
+        name="delete",
         description="Delete an individual memory by memory_id within caller write_domains.",
     )
     async def memory_delete(
@@ -456,7 +456,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_delete_by_source",
+        name="delete_by_source",
         description="Cascade-delete all memories derived from (owner, source_type, source_ref).",
     )
     async def memory_delete_by_source(
@@ -481,7 +481,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_profile",
+        name="profile",
         description=(
             "Retrieve the owner's assembled L0 personal profile and basic-info items "
             "(zero LLM/embedding cost; requires read permissions)."
@@ -500,7 +500,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_evolve",
+        name="evolve",
         description=(
             "Manually trigger one System 2 cognitive evolution cycle for an authorized owner and domain "
             "(requires HY_MEMORY_MODE=ultra and write permission)."
@@ -530,7 +530,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_stats",
+        name="stats",
         description="Return policy-scoped memory statistics (governance counts by domain/source and engine stats).",
     )
     async def memory_stats(
@@ -546,7 +546,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_history",
+        name="history",
         description="Retrieve chronological mutation history for a single memory_id within caller read_domains.",
     )
     async def memory_history(
@@ -564,7 +564,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_recent_history",
+        name="recent_history",
         description=(
             "Retrieve reverse-chronological recent memory mutation history scoped strictly "
             "to the caller's authorized owner and read_domains."
@@ -592,7 +592,7 @@ def create_mcp_server(
         return await _run_tool_safely(_execute)
 
     @mcp.tool(
-        name="memory_get_archive",
+        name="get_archive",
         description=(
             "Retrieve the UTF-8 Markdown provenance archive text for an S3 URI or key "
             "after strictly verifying it belongs to an active record in the caller's authorized owner and read_domains."

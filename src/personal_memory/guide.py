@@ -249,7 +249,7 @@ def build_guide_payload(
             "url": f"{base_url}/mcp",
             "client_config": {
                 "mcpServers": {
-                    "personal-memory": {
+                    "jmemory": {
                         "url": f"{base_url}/mcp",
                         "headers": {"Authorization": "Bearer <YOUR_TOKEN>"},
                     }
@@ -305,7 +305,7 @@ def render_guide_markdown(
     mcp_config_json = _pretty_json(
         {
             "mcpServers": {
-                "personal-memory": {
+                "jmemory": {
                     "url": f"{base_url}/mcp",
                     "headers": {"Authorization": "Bearer <YOUR_TOKEN>"},
                 }
@@ -429,37 +429,37 @@ def render_guide_markdown(
         "",
         "### Common Agent Call Patterns (常用调用模式)",
         "",
-        "1. **Save raw text (`memory_save`)**:",
+        "1. **Save raw text (`save`)**:",
         "```json",
         save_raw_json,
         "```",
         "",
-        "2. **Save pre-extracted facts directly (`memory_save` with `extracted_facts`, bypasses LLM extraction,**",
+        "2. **Save pre-extracted facts directly (`save` with `extracted_facts`, bypasses LLM extraction,**",
         "   **mutually exclusive with `text`/`voice_payload`)**:",
         "```json",
         save_extracted_json,
         "```",
         "",
-        "3. **Save structured Anker voice record (`memory_save` with `source_type=\"anker_voice\"`)**:",
+        "3. **Save structured Anker voice record (`save` with `source_type=\"anker_voice\"`)**:",
         "```json",
         save_voice_json,
         "```",
         "",
-        "4. **Recall with time / intention / agentic controls (`memory_search`)**:",
+        "4. **Recall with time / intention / agentic controls (`search`)**:",
         "```json",
         search_json,
         "```",
         "",
-        "5. **Inspect engine layers & evolution chains (`memory_list`)**:",
+        "5. **Inspect engine layers & evolution chains (`list`)**:",
         "```json",
         list_json,
         "```",
         "",
         "6. **Profile, observability & cross-host S3 provenance recall**:",
-        "   - `memory_profile()` -> L0 personal profile & basic info (zero LLM cost).",
-        "   - `memory_stats()` -> Policy-scoped governance & engine counts.",
-        "   - `memory_recent_history(limit=20)` / `memory_history(memory_id=\"<id>\")` -> Mutation history.",
-        "   - `memory_get_archive(uri=\"s3://personal-memory/voice/...\")` -> Owned Markdown archive recall.",
+        "   - `profile()` -> L0 personal profile & basic info (zero LLM cost).",
+        "   - `stats()` -> Policy-scoped governance & engine counts.",
+        "   - `recent_history(limit=20)` / `history(memory_id=\"<id>\")` -> Mutation history.",
+        "   - `get_archive(uri=\"s3://personal-memory/voice/...\")` -> Owned Markdown archive recall.",
         "",
         "---",
         "",

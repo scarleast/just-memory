@@ -7,10 +7,10 @@ Exposes opt-in personal profile reads, manually triggered System 2 cognition evo
 ## Requirements
 
 ### Requirement: Policy-scoped personal profile retrieval
-The system SHALL expose personal profile and basic-info retrieval over REST (`GET /v1/memories/profile`), MCP (`memory_profile`), and CLI (`personal-memory profile`) without invoking LLM or embedding calls. Requests SHALL be restricted to the caller's authorized `owner` and SHALL reject write-only tokens (`read_domains = []`) with HTTP 403 Forbidden (or an MCP authorization error).
+The system SHALL expose personal profile and basic-info retrieval over REST (`GET /v1/memories/profile`), MCP (`profile`), and CLI (`personal-memory profile`) without invoking LLM or embedding calls. Requests SHALL be restricted to the caller's authorized `owner` and SHALL reject write-only tokens (`read_domains = []`) with HTTP 403 Forbidden (or an MCP authorization error).
 
 #### Scenario: Authorized client reads personal profile
-- **WHEN** a caller authorized to read `owner = "user:scarleast"` invokes `GET /v1/memories/profile` or MCP `memory_profile`
+- **WHEN** a caller authorized to read `owner = "user:scarleast"` invokes `GET /v1/memories/profile` or MCP `profile`
 - **THEN** the system returns the owner's assembled L0 profile (or `null` when none exists yet) and L0 basic-info items scoped strictly to `user:scarleast`
 
 #### Scenario: Cross-owner or write-only profile read rejected
@@ -18,7 +18,7 @@ The system SHALL expose personal profile and basic-info retrieval over REST (`GE
 - **THEN** the system rejects the request with HTTP 403 Forbidden and returns no profile content
 
 ### Requirement: Manually triggered cognitive evolution and sweeping
-The system SHALL expose manually triggered System 2 evolution (`POST /v1/memories/evolve`, MCP `memory_evolve`, CLI `evolve`) and sweeping (`POST /v1/memories/sweep`, CLI `sweep`) gated by write permission on the targeted `owner` and `domain`(s), with optional `language` and no automatic background jobs. Outside `ultra` mode, requests SHALL return HTTP 409 Conflict (or an MCP precondition error).
+The system SHALL expose manually triggered System 2 evolution (`POST /v1/memories/evolve`, MCP `evolve`, CLI `evolve`) and sweeping (`POST /v1/memories/sweep`, CLI `sweep`) gated by write permission on the targeted `owner` and `domain`(s), with optional `language` and no automatic background jobs. Outside `ultra` mode, requests SHALL return HTTP 409 Conflict (or an MCP precondition error).
 
 #### Scenario: Evolution rejected when not running in ultra mode
 - **WHEN** an authorized caller invokes `POST /v1/memories/evolve` or `POST /v1/memories/sweep` while the service runs in `pro` or `lite` mode
