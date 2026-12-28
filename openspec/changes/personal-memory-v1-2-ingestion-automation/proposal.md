@@ -10,7 +10,7 @@
 - **Anti-Loop Deduplication Between Voice & AFFiNE**: Define a canonical marker (`source: anker_voice`) placed in AFFiNE voice archive notes so `affine-sync` skips them and avoids extracting duplicate memories without speaker attribution.
 - **Anker 录音豆 Scheduled Automation & AFFiNE Human Archive**:
   - Extend `.agents/skills/sync-anker-voice/SKILL.md` to retain MinIO/S3 `.ogg` + `.md` paired archiving and `anker_voice -> voice` ingestion while additionally creating a human-readable AFFiNE note (summary, timestamped speaker sections, quotes, todos, S3 audio pointer, and `source: anker_voice` marker) via the official AFFiNE MCP `create_document`.
-  - Package an unattended scheduled runner modeled after `152:/home/weipeiru/projects/qianji-cmb-sync` (ephemeral `agy -p` execution with `--print-timeout`, `flock` anti-reentry, atomic OAuth/auth sync-back, zero leftover temp audio, and `ALERT:` failure/Feishu-auth-expiry notification).
+  - Package an unattended scheduled LXC runner modeled after the live LXC `qianji-cmb-sync daemon` (source at `152:/home/weipeiru/projects/qianji-cmb-sync`: containerized ephemeral `agy -p` execution with `--print-timeout`, built-in scheduler or `flock` anti-reentry, atomic OAuth/auth sync-back, zero leftover temp audio, and Certimate SMTP / `ALERT:` failure & Feishu-auth-expiry notification).
 - **Memos Live Webhook Readiness Audit**: Add an operational readiness verification checklist and runbook update confirming live Memos webhook delivery, two-stage gatekeeper settings, and data-source health across Memos, Anker voice, AFFiNE, and Qianji.
 
 ## Capabilities

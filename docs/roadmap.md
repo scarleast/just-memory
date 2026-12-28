@@ -59,7 +59,7 @@
 ```
 
 - **模式 A（量化 / 高频事实 -> 确定性代码聚合）**：
-  - 适用：钱迹账单（已由 `152:/home/weipeiru/projects/qianji-cmb-sync` 用 AI Agent 完成商户语义归类与模糊退款核销）、未来的健康/运动/轨迹。
+  - 适用：钱迹账单（已由部署在 LXC 的 `qianji-cmb-sync daemon` 每日 21:00 定时用 AI Agent 完成商户语义归类与模糊退款核销，源码位于 `152:/home/weipeiru/projects/qianji-cmb-sync`）、未来的健康/运动/轨迹。
   - 做法：上游真值留在专用库，下游纯代码按周/月/阈值计算总账、分类占比、环比波动与显著大额支出，零幻觉写入 `domain: finance / health`，绝不把逐笔小额流水塞进记忆库。
 - **模式 B（纯文本碎片与笔记 -> 轻量门卫直入）**：
   - 适用：Memos Webhook、AFFiNE 增量同步、飞书“收（Capture）”。

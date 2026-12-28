@@ -15,7 +15,7 @@
 ## 3. Anker Voice AFFiNE Archival & Unattended Scheduled Runner
 
 - [ ] 3.1 Update `.agents/skills/sync-anker-voice/SKILL.md` to add creating a human-readable AFFiNE document (`create_document`) with S3 audio link and `source: anker_voice` anti-duplication header, while preserving MinIO/S3 `.ogg`+`.md` archival and non-fatal AFFiNE error handling; verify skill checklist covers anti-loop marker and `/tmp` cleanup.
-- [ ] 3.2 Build the unattended scheduled Anker voice runner script/module (mirroring `152:/home/weipeiru/projects/qianji-cmb-sync` with `flock` lock, ephemeral `agy -p` + `--print-timeout`, atomic auth sync-back, `lark-cli auth status` preflight, and `ALERT:` email/log notification) plus unit tests for lock contention, auth sync-back, and alert parsing; verify via `uv run pytest`.
+- [ ] 3.2 Build the unattended scheduled LXC Anker voice runner script/module (mirroring the live LXC `qianji-cmb-sync daemon` pattern from `152:/home/weipeiru/projects/qianji-cmb-sync`: built-in scheduler or `flock` lock, ephemeral `agy -p` + `--print-timeout`, atomic auth sync-back, `lark-cli auth status` preflight, and Certimate SMTP / `ALERT:` notification) plus unit tests for lock contention, auth sync-back, and alert parsing; verify via `uv run pytest`.
 - [ ] 3.3 Add LXC deployment/cron runbook for scheduled voice sync and live Memos webhook health verification checklist in `docs/live-testing-handbook.md` (verify Memos webhook delivery & gatekeeper mode on `https://memory.gaficat.cn`).
 
 ## 4. End-to-End Integration & Quality Checks
