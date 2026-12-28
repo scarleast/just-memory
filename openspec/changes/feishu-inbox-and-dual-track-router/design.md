@@ -34,11 +34,12 @@ While the primary user runs Memos, AFFiNE, Anker 录音豆, and Qianji sync on s
      |-- risk high/critical   -> Safe Interrupt Template (0 extra LLM)
      |-- Mode A (bill_record) -> Fixed 4-Step Qianji Workflow (extract -> query_bills dedup -> categorize -> add_bill)
      |-- Mode B (memory_note) -> Plain HTTP POST /api/memos (reuses Memos webhook + gatekeeper + cascade edit/delete!)
-     |-- Mode C (query)       -> Read-Only Tool-Use Agent (personal-memory + optional Qianji; zero persistence)
-     +-- Mode D (converse)    -> Bounded Chat Agent (10-20 turns) -> on 15m idle or /done:
+     |-- Mode C (query)       -> Read-Only Tool-Use Agent (personal-memory + caller's own Qianji/AFFiNE/Memos/S3; zero persistence)
+     +-- Mode D (converse)    -> Bounded Chat Agent (10-20 turns; light personal-memory context + on-demand self-source lookup) -> on 15m idle or /done:
                                  clear context + Async Close Function (filter small talk -> personal-memory
                                  + optional AFFiNE note marked `source: feishu_reflection`)
    ```
+   - **Strict Self vs. Partner Read Boundary**: In both Query and Converse, direct read-only access to domain truth stores and raw sources (Qianji exact bills, AFFiNE notes/web clippings, Memos fragments, S3 transcripts) is strictly scoped to the **caller's own credentials**. Cross-partner lookups may NEVER access the partner's truth stores or raw sources and may ONLY call `personal-memory`'s redacted `partner_weather` projection.
    - **Zero Unbounded Context Growth**: Active Feishu chat sessions hold at most 10–20 turns and reset to `idle` after 15m inactivity or `/done`; long-term recall always comes from `personal-memory`.
    - **Write-Through Reuse via Multi-Tenant Memos**: Because Memos 26.x natively supports per-user accounts (`users/scarleast`, `users/partner`) with isolated webhook tokens, writing short `memory_note` captures into each user's Memos account reuses `memos_gatekeeper.py`, avoids duplicate ingestion logic, and lets edits/deletions in Memos automatically cascade to `personal-memory`. Users without a Memos account fall back cleanly to `POST /v1/memories/ingest`.
    - **Shared Sink Reuse Across All Branching Sources**: Any entry point (Feishu screenshots/voice, Memos bill screenshots intercepted by `memos_gatekeeper`, or future Anker voice expense mentions) can call the exact same fixed 4-step Qianji bookkeeping workflow. Because M1.2 (`qianji_digest`) is the single exclusive finance exporter into `personal-memory`, branching and converging stays strictly acyclic and duplicate-free.

@@ -19,7 +19,7 @@ The fast-track router SHALL maintain per-user session state (`idle`, `emotion_su
 - **THEN** the router transitions out of `emotion_support` and dispatches the Query or general assistant handler cleanly
 
 ### Requirement: Three-way fast-track intent dispatch and four execution modes
-For non-high-risk turns, the lightweight decision classifier SHALL decompose the normalized input into Capture (`bill_record` dispatched to a fixed 4-step Qianji workflow; `memory_note` written through via HTTP to the user's Memos account so Memos' webhook and gatekeeper handle memory ingestion without duplication, falling back to direct `personal-memory` ingest only when Memos is unconfigured), Converse (bounded-window empathic or general agent), or Query (read-only Tool-Use retrieval).
+For non-high-risk turns, the lightweight decision classifier SHALL decompose normalized input into Capture (`bill_record` via a fixed 4-step Qianji workflow; `memory_note` written through to Memos or `personal-memory`), Converse (bounded-window empathic or general agent with optional self-only source lookup), or Query (read-only Tool-Use over `personal-memory` and the caller's own truth stores).
 
 #### Scenario: Casual life capture writes through to Memos with minimal acknowledgment
 - **WHEN** a user in `idle` state with a configured Memos account sends a brief factual memo ("明天早上九点半开产品评审")
@@ -34,8 +34,8 @@ For non-high-risk turns, the lightweight decision classifier SHALL decompose the
 - **THEN** the router dispatches the `bill_record` action to the shared Qianji workflow and the `memory_note` reflection action to Memos (or `personal-memory`) independently without duplicating raw receipt details into memory
 
 #### Scenario: Memory or state question uses read-only Tool-Use retrieval without persisting
-- **WHEN** a user asks "我最近两周主要在焦虑什么？"
-- **THEN** the router dispatches Query, invokes the read-only Tool-Use agent with `personal-memory` search and state snapshot tools scoped to that user's `owner`, synthesizes a grounded answer, and writes nothing to Memos, AFFiNE, or `personal-memory`
+- **WHEN** a user asks "我最近两周主要在焦虑什么？" or "我之前在 AFFiNE 剪藏的那篇文章写了什么 / 昨天午饭精确花了多少？"
+- **THEN** the router dispatches Query, invokes the read-only Tool-Use agent across `personal-memory` and the caller's own authorized truth stores (Qianji, AFFiNE, Memos, or S3 archive—never another user's truth stores), synthesizes a grounded answer, and writes nothing to Memos, AFFiNE, or `personal-memory`
 
 ### Requirement: Bounded session context and slow-track asynchronous session commit
 The system SHALL bound active conversational context to a sliding window of recent turns (10–20 turns) and SHALL clear the active session context on inactivity timeout or `/done`, asynchronously evaluating the closed segment to discard ephemeral small talk and persist distilled memories to `personal-memory` (plus an optional human-readable AFFiNE reflection note marked `source: feishu_reflection`).
