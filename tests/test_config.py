@@ -286,3 +286,20 @@ def test_settings_llm_stream_and_max_tokens_defaults_and_parsing(
     assert loaded_blank.memory_llm_stream is True
     assert loaded_blank.memory_llm_timeout == 120
     assert loaded_blank.memos_gatekeeper_max_tokens == 4096
+
+
+def test_settings_embedder_max_tokens_default_and_parsing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MEMORY_EMBEDDER_MAX_TOKENS", raising=False)
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert defaults.memory_embedder_max_tokens == 2500
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("MEMORY_EMBEDDER_MAX_TOKENS=2000\n", encoding="utf-8")
+    assert load_settings(env_file=env_file).memory_embedder_max_tokens == 2000
+
+    blank_env = tmp_path / ".env.blank"
+    blank_env.write_text("MEMORY_EMBEDDER_MAX_TOKENS=   \n", encoding="utf-8")
+    assert load_settings(env_file=blank_env).memory_embedder_max_tokens == 2500

@@ -24,6 +24,7 @@ DEFAULT_LLM_MAX_TOKENS = 8192
 DEFAULT_AGENT_MAX_TOKENS = 8192
 DEFAULT_LLM_TIMEOUT = 120
 DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS = 4096
+DEFAULT_EMBEDDER_MAX_TOKENS = 2500
 
 
 class ConfigError(ValueError):
@@ -145,6 +146,7 @@ class Settings(BaseSettings):
     memory_llm_stream: bool = Field(default=True)
     memory_llm_timeout: int = Field(default=DEFAULT_LLM_TIMEOUT, ge=5)
     memory_embedder_model: str = Field(default=DEFAULT_EMBEDDER_MODEL)
+    memory_embedder_max_tokens: int = Field(default=DEFAULT_EMBEDDER_MAX_TOKENS, ge=256)
     memory_embedding_dims: int = Field(default=DEFAULT_EMBEDDING_DIMS, ge=1)
 
     # Hy-Memory runtime & single-volume persistence
@@ -219,6 +221,13 @@ class Settings(BaseSettings):
     def _default_gatekeeper_max_tokens_when_blank(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
             return DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS
+        return value
+
+    @field_validator("memory_embedder_max_tokens", mode="before")
+    @classmethod
+    def _default_embedder_max_tokens_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_EMBEDDER_MAX_TOKENS
         return value
 
     @field_validator("hy_memory_mode", mode="before")

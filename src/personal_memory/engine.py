@@ -831,6 +831,46 @@ def _install_hy_memory_llm_stream_guard(
     return True
 
 
+_EMBED_TRUNCATE_GUARD_STATE: dict[str, int | None] = {
+    "max_tokens": None,
+}
+
+
+def _install_hy_memory_embed_truncate_guard(*, max_tokens: int) -> bool:
+    """Cap hy-memory embedding truncation below provider hard limits (e.g. Zhipu embedding-3).
+
+    hy_memory.core.embed_service binds _EMBED_MAX_TOKENS=8128 as the default argument
+    of _truncate_for_embedding at import time, which exceeds Zhipu embedding-3's
+    3072-token limit and causes deterministic HTTP 400 errors on long documents.
+    Re-calling updates the active cap while keeping the wrapper idempotent.
+    """
+    configured_limit = max(256, int(max_tokens))
+    _EMBED_TRUNCATE_GUARD_STATE["max_tokens"] = configured_limit
+
+    try:
+        from hy_memory.core import embed_service as embed_mod
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory embed truncate guard installation: %s", exc)
+        return False
+
+    embed_mod._EMBED_MAX_TOKENS = configured_limit
+    orig = getattr(embed_mod, "_truncate_for_embedding", None)
+    if orig is None:
+        logger.debug("Skipping hy-memory embed truncate guard: _truncate_for_embedding missing")
+        return False
+    if getattr(orig, "_pm_embed_truncate_guard", False):
+        return True
+
+    def _guarded_truncate(text: str, limit: int | None = None) -> str:
+        cap = _EMBED_TRUNCATE_GUARD_STATE.get("max_tokens") or configured_limit
+        effective_limit = cap if limit is None else min(int(limit), cap)
+        return orig(text, limit=effective_limit)
+
+    _guarded_truncate._pm_embed_truncate_guard = True  # type: ignore[attr-defined]
+    embed_mod._truncate_for_embedding = _guarded_truncate
+    return True
+
+
 class HyMemoryAdapter:
     """Async adapter wrapping Tencent Hunyuan's synchronous HyMemoryClient.
 
@@ -915,6 +955,9 @@ class HyMemoryAdapter:
             _install_hy_memory_llm_stream_guard(
                 stream_enabled=self._settings.memory_llm_stream,
                 min_max_tokens=self._settings.memory_llm_max_tokens,
+            )
+            _install_hy_memory_embed_truncate_guard(
+                max_tokens=self._settings.memory_embedder_max_tokens,
             )
             cfg = self.build_config_dict(self._settings, collection_name=self._collection_name)
             self._client = HyMemoryClient.from_config(cfg, mode=self._settings.hy_memory_mode)

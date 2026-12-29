@@ -16,6 +16,7 @@ from personal_memory.engine import (
     FakeMemoryEngine,
     HyMemoryAdapter,
     MemoryEngine,
+    _install_hy_memory_embed_truncate_guard,
     _install_hy_memory_kuzu_update_node_guard,
     _install_hy_memory_llm_stream_guard,
     _install_hy_memory_s2_review_guard,
@@ -821,3 +822,44 @@ class _NoopAsyncCtx:
 
     async def __aexit__(self, *_: Any) -> None:
         return None
+
+
+def test_hy_memory_embed_truncate_guard_caps_and_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hy_memory.core import embed_service as embed_mod
+
+    seen: list[tuple[str, int]] = []
+
+    def _fake_truncate(text: str, limit: int = 8128) -> str:
+        seen.append((text, limit))
+        return text[:limit]
+
+    monkeypatch.setattr(embed_mod, "_EMBED_MAX_TOKENS", 8128)
+    monkeypatch.setattr(embed_mod, "_truncate_for_embedding", _fake_truncate)
+
+    assert _install_hy_memory_embed_truncate_guard(max_tokens=2500) is True
+    wrapped = embed_mod._truncate_for_embedding
+    assert embed_mod._EMBED_MAX_TOKENS == 2500
+    assert _install_hy_memory_embed_truncate_guard(max_tokens=2500) is True
+    assert embed_mod._truncate_for_embedding is wrapped
+
+    # Default limit clamped to 2500
+    embed_mod._truncate_for_embedding("abc")
+    # Explicit higher limit clamped to 2500
+    embed_mod._truncate_for_embedding("def", limit=8128)
+    # Explicit lower limit preserved
+    embed_mod._truncate_for_embedding("ghi", limit=1000)
+
+    # Updating cap via re-call takes effect immediately on the same wrapper
+    assert _install_hy_memory_embed_truncate_guard(max_tokens=1800) is True
+    assert embed_mod._truncate_for_embedding is wrapped
+    assert embed_mod._EMBED_MAX_TOKENS == 1800
+    embed_mod._truncate_for_embedding("jkl")
+
+    assert seen == [
+        ("abc", 2500),
+        ("def", 2500),
+        ("ghi", 1000),
+        ("jkl", 1800),
+    ]
