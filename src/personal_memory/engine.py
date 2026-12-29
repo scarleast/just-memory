@@ -640,6 +640,18 @@ def _merge_stream_tool_calls(
                 entry["function"]["arguments"] += str(fn_args)
 
 
+
+def _strip_empty_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop empty/whitespace-only system messages rejected by strict gateways (e.g. WorkBuddy)."""
+    cleaned: list[dict[str, Any]] = []
+    for msg in messages:
+        if msg.get("role") == "system":
+            content = msg.get("content")
+            if content is None or (isinstance(content, str) and not content.strip()):
+                continue
+        cleaned.append(msg)
+    return cleaned or list(messages)
+
 def _install_hy_memory_llm_stream_guard(
     *,
     stream_enabled: bool = True,
@@ -691,6 +703,8 @@ def _install_hy_memory_llm_stream_guard(
             configured_floor = getattr(configured_floor, "max_tokens", 0) or 0
         effective_max_tokens = max(int(max_tokens or 0), int(configured_floor or 0))
 
+        messages = _strip_empty_system_messages(list(messages))
+
         if not _LLM_STREAM_GUARD_STATE.get("stream_enabled", True):
             return await orig(
                 self,
@@ -726,9 +740,6 @@ def _install_hy_memory_llm_stream_guard(
                 )
             client = AsyncOpenAI(**client_options)
             clients[client_key] = client
-
-        if not any(m.get("role") == "system" for m in messages):
-            messages = [{"role": "system", "content": ""}] + list(messages)
 
         with _LLM_TIER_LOCK:
             is_s2 = int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 0)) > 0

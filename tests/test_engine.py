@@ -972,3 +972,102 @@ async def test_hy_memory_llm_tier_scope_switches_model_and_effort(
     assert len(calls) == 2
     assert "reasoning_effort" in calls[0]
     assert "reasoning_effort" not in calls[1]
+
+
+async def test_hy_memory_llm_guard_strips_empty_system_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+    import weakref
+
+    import openai
+    from hy_memory.agent import llm_provider as llm_mod
+
+    monkeypatch.setattr(llm_mod, "llm_slot", lambda: _NoopAsyncCtx())
+    calls: list[dict[str, Any]] = []
+
+    class _FakeStream:
+        def __init__(self, chunks: list[Any]) -> None:
+            self._chunks = chunks
+
+        def __aiter__(self) -> Any:
+            self._iter = iter(self._chunks)
+            return self
+
+        async def __anext__(self) -> Any:
+            try:
+                return next(self._iter)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            calls.append(dict(kwargs))
+            return _FakeStream(
+                [
+                    types.SimpleNamespace(
+                        id="r-sys",
+                        model=kwargs["model"],
+                        usage=None,
+                        choices=[
+                            types.SimpleNamespace(
+                                finish_reason="stop",
+                                delta=types.SimpleNamespace(content="ok", reasoning_content="", tool_calls=None),
+                            )
+                        ],
+                    )
+                ]
+            )
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **_: Any) -> None:
+            self.chat = types.SimpleNamespace(completions=_FakeCompletions())
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", _FakeAsyncOpenAI)
+    assert _install_hy_memory_llm_stream_guard(
+        stream_enabled=True,
+        min_max_tokens=8192,
+        s1_reasoning_effort="low",
+    ) is True
+
+    provider = llm_mod.LLMProvider.__new__(llm_mod.LLMProvider)
+    provider.config = types.SimpleNamespace(http_transport_factory=None, llm=types.SimpleNamespace(max_tokens=8192))
+    provider._llm_config = llm_mod.LLMConfig(
+        model="group/just-memory",
+        api_key="test-key",
+        base_url="http://magpie:3425/v1",
+        timeout=60,
+        output_token_parameter="max_tokens",
+    )
+    provider._clients = weakref.WeakKeyDictionary()
+    provider._client_users = weakref.WeakKeyDictionary()
+    provider._retired_clients = weakref.WeakKeyDictionary()
+    provider._resolve_endpoint = lambda: ("test-key", "http://magpie:3425/v1")
+    provider._resolve_temperature = lambda t: t
+
+    # Empty system message is dropped
+    await provider._chat_completions(
+        [{"role": "system", "content": ""}, {"role": "user", "content": "hi"}],
+        max_tokens=500,
+    )
+    assert calls[-1]["messages"] == [{"role": "user", "content": "hi"}]
+
+    # Whitespace-only system message is dropped
+    await provider._chat_completions(
+        [{"role": "system", "content": "   "}, {"role": "user", "content": "hi"}],
+        max_tokens=500,
+    )
+    assert calls[-1]["messages"] == [{"role": "user", "content": "hi"}]
+
+    # Non-empty system message is preserved
+    await provider._chat_completions(
+        [{"role": "system", "content": "Be concise."}, {"role": "user", "content": "hi"}],
+        max_tokens=500,
+    )
+    assert calls[-1]["messages"] == [
+        {"role": "system", "content": "Be concise."},
+        {"role": "user", "content": "hi"},
+    ]
