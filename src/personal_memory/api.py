@@ -553,6 +553,7 @@ def create_app(
                 timeout_seconds=active_settings.memos_gatekeeper_timeout_seconds,
                 max_tokens=active_settings.memos_gatekeeper_max_tokens,
                 stream=active_settings.memory_llm_stream,
+                reasoning_effort=active_settings.memos_gatekeeper_reasoning_effort,
             )
 
         return await handle_memos_webhook(

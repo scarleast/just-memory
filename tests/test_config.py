@@ -303,3 +303,57 @@ def test_settings_embedder_max_tokens_default_and_parsing(
     blank_env = tmp_path / ".env.blank"
     blank_env.write_text("MEMORY_EMBEDDER_MAX_TOKENS=   \n", encoding="utf-8")
     assert load_settings(env_file=blank_env).memory_embedder_max_tokens == 2500
+
+
+def test_settings_reasoning_effort_tiers_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import ValidationError
+
+    for key in (
+        "MEMORY_LLM_REASONING_EFFORT",
+        "MEMORY_EVOLVE_LLM_MODEL",
+        "MEMORY_EVOLVE_LLM_REASONING_EFFORT",
+        "MEMOS_GATEKEEPER_REASONING_EFFORT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert defaults.memory_llm_reasoning_effort == "low"
+    assert defaults.memory_evolve_llm_model is None
+    assert defaults.memory_evolve_llm_reasoning_effort == "medium"
+    assert defaults.memos_gatekeeper_reasoning_effort == "none"
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MEMORY_LLM_REASONING_EFFORT=AUTO\n"
+        "MEMORY_EVOLVE_LLM_MODEL= group/just-memory-deep \n"
+        "MEMORY_EVOLVE_LLM_REASONING_EFFORT=high\n"
+        "MEMOS_GATEKEEPER_REASONING_EFFORT=default\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(env_file=env_file)
+    assert loaded.memory_llm_reasoning_effort is None
+    assert loaded.memory_evolve_llm_model == "group/just-memory-deep"
+    assert loaded.memory_evolve_llm_reasoning_effort == "high"
+    assert loaded.memos_gatekeeper_reasoning_effort is None
+
+    blank_env = tmp_path / ".env.blank"
+    blank_env.write_text(
+        "MEMORY_LLM_REASONING_EFFORT=\n"
+        "MEMORY_EVOLVE_LLM_MODEL=   \n"
+        "MEMORY_EVOLVE_LLM_REASONING_EFFORT=\n"
+        "MEMOS_GATEKEEPER_REASONING_EFFORT=\n",
+        encoding="utf-8",
+    )
+    blank = load_settings(env_file=blank_env)
+    assert blank.memory_llm_reasoning_effort == "low"
+    assert blank.memory_evolve_llm_model is None
+    assert blank.memory_evolve_llm_reasoning_effort == "medium"
+    assert blank.memos_gatekeeper_reasoning_effort == "none"
+
+    bad_env = tmp_path / ".env.bad"
+    bad_env.write_text("MEMORY_LLM_REASONING_EFFORT=turbo\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_settings(env_file=bad_env)

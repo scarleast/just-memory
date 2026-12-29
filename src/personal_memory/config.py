@@ -25,6 +25,26 @@ DEFAULT_AGENT_MAX_TOKENS = 8192
 DEFAULT_LLM_TIMEOUT = 120
 DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS = 4096
 DEFAULT_EMBEDDER_MAX_TOKENS = 2500
+VALID_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+DEFAULT_LLM_REASONING_EFFORT = "low"
+DEFAULT_EVOLVE_LLM_REASONING_EFFORT = "medium"
+DEFAULT_MEMOS_GATEKEEPER_REASONING_EFFORT = "none"
+
+
+def _normalize_reasoning_effort(value: Any, *, default: str | None) -> str | None:
+    if value is None:
+        return default
+    cleaned = str(value).strip().lower()
+    if not cleaned:
+        return default
+    if cleaned in {"auto", "default"}:
+        return None
+    if cleaned not in VALID_REASONING_EFFORTS:
+        valid = ", ".join(sorted(VALID_REASONING_EFFORTS))
+        raise ValueError(
+            f"Unsupported reasoning_effort {value!r}; expected one of: {valid}, auto, default"
+        )
+    return cleaned
 
 
 class ConfigError(ValueError):
@@ -145,6 +165,11 @@ class Settings(BaseSettings):
     memory_agent_max_tokens: int = Field(default=DEFAULT_AGENT_MAX_TOKENS, ge=256)
     memory_llm_stream: bool = Field(default=True)
     memory_llm_timeout: int = Field(default=DEFAULT_LLM_TIMEOUT, ge=5)
+    memory_llm_reasoning_effort: str | None = Field(default=DEFAULT_LLM_REASONING_EFFORT)
+    memory_evolve_llm_model: str | None = Field(default=None)
+    memory_evolve_llm_reasoning_effort: str | None = Field(
+        default=DEFAULT_EVOLVE_LLM_REASONING_EFFORT
+    )
     memory_embedder_model: str = Field(default=DEFAULT_EMBEDDER_MODEL)
     memory_embedder_max_tokens: int = Field(default=DEFAULT_EMBEDDER_MAX_TOKENS, ge=256)
     memory_embedding_dims: int = Field(default=DEFAULT_EMBEDDING_DIMS, ge=1)
@@ -167,6 +192,7 @@ class Settings(BaseSettings):
     memos_gatekeeper_min_chars: int = Field(default=12, ge=0)
     memos_gatekeeper_timeout_seconds: float = Field(default=15.0, gt=0)
     memos_gatekeeper_max_tokens: int = Field(default=DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS, ge=256)
+    memos_gatekeeper_reasoning_effort: str | None = Field(default=DEFAULT_MEMOS_GATEKEEPER_REASONING_EFFORT)
 
     # S3 / MinIO paired voice archive (optional)
     s3_endpoint: str = Field(default="")
@@ -229,6 +255,31 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return DEFAULT_EMBEDDER_MAX_TOKENS
         return value
+
+    @field_validator("memory_llm_reasoning_effort", mode="before")
+    @classmethod
+    def _validate_llm_reasoning_effort(cls, value: Any) -> str | None:
+        return _normalize_reasoning_effort(value, default=DEFAULT_LLM_REASONING_EFFORT)
+
+    @field_validator("memory_evolve_llm_model", mode="before")
+    @classmethod
+    def _normalize_evolve_llm_model(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator("memory_evolve_llm_reasoning_effort", mode="before")
+    @classmethod
+    def _validate_evolve_llm_reasoning_effort(cls, value: Any) -> str | None:
+        return _normalize_reasoning_effort(value, default=DEFAULT_EVOLVE_LLM_REASONING_EFFORT)
+
+    @field_validator("memos_gatekeeper_reasoning_effort", mode="before")
+    @classmethod
+    def _validate_gatekeeper_reasoning_effort(cls, value: Any) -> str | None:
+        return _normalize_reasoning_effort(
+            value, default=DEFAULT_MEMOS_GATEKEEPER_REASONING_EFFORT
+        )
 
     @field_validator("hy_memory_mode", mode="before")
     @classmethod

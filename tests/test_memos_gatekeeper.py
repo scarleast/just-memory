@@ -395,6 +395,7 @@ async def test_gatekeeper_ai_streaming_and_json_fallback(monkeypatch: pytest.Mon
     res_sse = await gk.evaluate(content="今天突然想到一个改进个人知识库的架构方案", tags=[])
     assert captured[-1]["json"]["max_tokens"] == 4096
     assert captured[-1]["json"]["stream"] is True
+    assert captured[-1]["json"]["reasoning_effort"] == "none"
     assert res_sse.ingest is True
     assert res_sse.stage == "ai"
 

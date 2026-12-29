@@ -6,8 +6,10 @@ import asyncio
 import logging
 import os
 import re
+import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -560,10 +562,32 @@ def _install_hy_memory_kuzu_update_node_guard() -> bool:
     KuzuGraphStore.update_node = _guarded_update_node
     return True
 
+_LLM_TIER_LOCK = threading.Lock()
 _LLM_STREAM_GUARD_STATE: dict[str, Any] = {
     "stream_enabled": True,
     "min_max_tokens": None,
+    "s1_reasoning_effort": None,
+    "s2_model": None,
+    "s2_reasoning_effort": None,
+    "s2_depth": 0,
 }
+
+
+@contextmanager
+def _llm_tier_scope(tier: Literal["s1", "s2"]) -> Iterator[None]:
+    """Mark active Hy-Memory execution tier (S2 for evolve/sweep, S1 otherwise)."""
+    if tier != "s2":
+        yield
+        return
+    with _LLM_TIER_LOCK:
+        _LLM_STREAM_GUARD_STATE["s2_depth"] = int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 0)) + 1
+    try:
+        yield
+    finally:
+        with _LLM_TIER_LOCK:
+            _LLM_STREAM_GUARD_STATE["s2_depth"] = max(
+                0, int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 1)) - 1
+            )
 
 
 def _extract_delta_reasoning(delta: Any) -> str:
@@ -620,18 +644,22 @@ def _install_hy_memory_llm_stream_guard(
     *,
     stream_enabled: bool = True,
     min_max_tokens: int | None = None,
+    s1_reasoning_effort: str | None = None,
+    s2_model: str | None = None,
+    s2_reasoning_effort: str | None = None,
 ) -> bool:
-    """Patch hy-memory LLMProvider._chat_completions to stream and enforce a max_tokens floor.
+    """Patch hy-memory LLMProvider._chat_completions to stream, enforce max_tokens floor,
+    and apply tier-specific model / reasoning_effort (S1 ingest vs S2 evolve/sweep).
 
-    Streaming keeps long-running generations active across proxies and gateways,
-    while the max_tokens floor prevents reasoning models from exhausting the
-    completion budget on hidden thinking and returning empty replies (502).
     Re-calling updates the active settings while keeping the wrapper idempotent.
     """
     _LLM_STREAM_GUARD_STATE["stream_enabled"] = bool(stream_enabled)
     _LLM_STREAM_GUARD_STATE["min_max_tokens"] = (
         int(min_max_tokens) if min_max_tokens is not None else None
     )
+    _LLM_STREAM_GUARD_STATE["s1_reasoning_effort"] = s1_reasoning_effort
+    _LLM_STREAM_GUARD_STATE["s2_model"] = s2_model
+    _LLM_STREAM_GUARD_STATE["s2_reasoning_effort"] = s2_reasoning_effort
 
     try:
         from hy_memory.agent import llm_provider as llm_mod
@@ -702,13 +730,26 @@ def _install_hy_memory_llm_stream_guard(
         if not any(m.get("role") == "system" for m in messages):
             messages = [{"role": "system", "content": ""}] + list(messages)
 
+        with _LLM_TIER_LOCK:
+            is_s2 = int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 0)) > 0
+            s2_model = _LLM_STREAM_GUARD_STATE.get("s2_model")
+            effective_effort = (
+                _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort")
+                if is_s2
+                else _LLM_STREAM_GUARD_STATE.get("s1_reasoning_effort")
+            )
+        effective_model = (s2_model or self._llm_config.model) if is_s2 else self._llm_config.model
+
         kwargs: dict[str, Any] = {
-            "model": self._llm_config.model,
+            "model": effective_model,
             "messages": messages,
             self._llm_config.output_token_parameter: effective_max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        existing_extra_body = self._llm_config.extra_body or {}
+        if effective_effort is not None and "reasoning_effort" not in existing_extra_body:
+            kwargs["reasoning_effort"] = effective_effort
         _temp = self._resolve_temperature(temperature)
         if _temp is not None:
             kwargs["temperature"] = _temp
@@ -741,15 +782,21 @@ def _install_hy_memory_llm_stream_guard(
 
         try:
             async with llm_mod.llm_slot():
-                try:
-                    stream = await client.chat.completions.create(**kwargs)
-                except Exception as exc:
-                    status = getattr(exc, "status_code", None)
-                    if status == 400 and "stream_options" in str(exc).lower():
-                        retry_kwargs = dict(kwargs)
-                        retry_kwargs.pop("stream_options", None)
-                        stream = await client.chat.completions.create(**retry_kwargs)
-                    else:
+                create_kwargs = dict(kwargs)
+                for _retry_idx in range(3):
+                    try:
+                        stream = await client.chat.completions.create(**create_kwargs)
+                        break
+                    except Exception as exc:
+                        status = getattr(exc, "status_code", None)
+                        err_lower = str(exc).lower()
+                        if status == 400 and _retry_idx < 2:
+                            if "stream_options" in err_lower and "stream_options" in create_kwargs:
+                                create_kwargs.pop("stream_options", None)
+                                continue
+                            if "reasoning_effort" in err_lower and "reasoning_effort" in create_kwargs:
+                                create_kwargs.pop("reasoning_effort", None)
+                                continue
                         raise
 
                 async for chunk in stream:
@@ -955,6 +1002,9 @@ class HyMemoryAdapter:
             _install_hy_memory_llm_stream_guard(
                 stream_enabled=self._settings.memory_llm_stream,
                 min_max_tokens=self._settings.memory_llm_max_tokens,
+                s1_reasoning_effort=self._settings.memory_llm_reasoning_effort,
+                s2_model=self._settings.memory_evolve_llm_model,
+                s2_reasoning_effort=self._settings.memory_evolve_llm_reasoning_effort,
             )
             _install_hy_memory_embed_truncate_guard(
                 max_tokens=self._settings.memory_embedder_max_tokens,
@@ -1329,12 +1379,13 @@ class HyMemoryAdapter:
         def _sync_evolve() -> dict[str, Any]:
             client = self._get_client()
             _reconcile_s2_reviewed_source_counts(client, owner=owner, domain=domain)
-            return client.evolve(
-                user_id=owner,
-                agent_id=domain,
-                max_batches=max_batches,
-                language=language,
-            )
+            with _llm_tier_scope("s2"):
+                return client.evolve(
+                    user_id=owner,
+                    agent_id=domain,
+                    max_batches=max_batches,
+                    language=language,
+                )
 
         try:
             async with self._write_lock:
@@ -1369,11 +1420,12 @@ class HyMemoryAdapter:
 
         def _sync_sweep() -> dict[str, Any]:
             client = self._get_client()
-            return client.sweep(
-                user_ids=[owner],
-                agent_ids=domain_list,
-                language=language,
-            )
+            with _llm_tier_scope("s2"):
+                return client.sweep(
+                    user_ids=[owner],
+                    agent_ids=domain_list,
+                    language=language,
+                )
 
         try:
             async with self._write_lock:

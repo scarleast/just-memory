@@ -20,6 +20,7 @@ from personal_memory.engine import (
     _install_hy_memory_kuzu_update_node_guard,
     _install_hy_memory_llm_stream_guard,
     _install_hy_memory_s2_review_guard,
+    _llm_tier_scope,
     _reconcile_s2_reviewed_source_counts,
 )
 
@@ -863,3 +864,111 @@ def test_hy_memory_embed_truncate_guard_caps_and_updates(
         ("ghi", 1000),
         ("jkl", 1800),
     ]
+
+
+async def test_hy_memory_llm_tier_scope_switches_model_and_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+    import weakref
+
+    import openai
+    from hy_memory.agent import llm_provider as llm_mod
+
+    monkeypatch.setattr(llm_mod, "llm_slot", lambda: _NoopAsyncCtx())
+    calls: list[dict[str, Any]] = []
+    reject_effort = {"on": False}
+
+    class _FakeStream:
+        def __init__(self, chunks: list[Any]) -> None:
+            self._chunks = chunks
+
+        def __aiter__(self) -> Any:
+            self._iter = iter(self._chunks)
+            return self
+
+        async def __anext__(self) -> Any:
+            try:
+                return next(self._iter)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            calls.append(dict(kwargs))
+            if reject_effort["on"] and "reasoning_effort" in kwargs:
+                err = RuntimeError("Unsupported parameter: reasoning_effort")
+                err.status_code = 400  # type: ignore[attr-defined]
+                raise err
+            return _FakeStream(
+                [
+                    types.SimpleNamespace(
+                        id="r1",
+                        model=kwargs["model"],
+                        usage=None,
+                        choices=[
+                            types.SimpleNamespace(
+                                finish_reason="stop",
+                                delta=types.SimpleNamespace(content="ok", reasoning_content="", tool_calls=None),
+                            )
+                        ],
+                    )
+                ]
+            )
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **_: Any) -> None:
+            self.chat = types.SimpleNamespace(completions=_FakeCompletions())
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", _FakeAsyncOpenAI)
+    assert _install_hy_memory_llm_stream_guard(
+        stream_enabled=True,
+        min_max_tokens=8192,
+        s1_reasoning_effort="low",
+        s2_model="group/just-memory-deep",
+        s2_reasoning_effort="medium",
+    ) is True
+
+    provider = llm_mod.LLMProvider.__new__(llm_mod.LLMProvider)
+    provider.config = types.SimpleNamespace(http_transport_factory=None, llm=types.SimpleNamespace(max_tokens=8192))
+    provider._llm_config = llm_mod.LLMConfig(
+        model="group/just-memory",
+        api_key="test-key",
+        base_url="http://magpie:3425/v1",
+        timeout=60,
+        output_token_parameter="max_tokens",
+    )
+    provider._clients = weakref.WeakKeyDictionary()
+    provider._client_users = weakref.WeakKeyDictionary()
+    provider._retired_clients = weakref.WeakKeyDictionary()
+    provider._resolve_endpoint = lambda: ("test-key", "http://magpie:3425/v1")
+    provider._resolve_temperature = lambda t: t
+
+    # Default S1 tier
+    await provider._chat_completions([{"role": "user", "content": "s1"}], max_tokens=500)
+    assert calls[-1]["model"] == "group/just-memory"
+    assert calls[-1]["reasoning_effort"] == "low"
+
+    # Inside S2 scope (and restored after exception)
+    with pytest.raises(RuntimeError, match="boom"):
+        with _llm_tier_scope("s2"):
+            await provider._chat_completions([{"role": "user", "content": "s2"}], max_tokens=500)
+            assert calls[-1]["model"] == "group/just-memory-deep"
+            assert calls[-1]["reasoning_effort"] == "medium"
+            raise RuntimeError("boom")
+
+    # Back to S1
+    await provider._chat_completions([{"role": "user", "content": "s1-again"}], max_tokens=500)
+    assert calls[-1]["model"] == "group/just-memory"
+    assert calls[-1]["reasoning_effort"] == "low"
+
+    # 400 rejection of reasoning_effort retries without it
+    calls.clear()
+    reject_effort["on"] = True
+    await provider._chat_completions([{"role": "user", "content": "fallback"}], max_tokens=500)
+    assert len(calls) == 2
+    assert "reasoning_effort" in calls[0]
+    assert "reasoning_effort" not in calls[1]

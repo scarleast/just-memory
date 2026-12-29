@@ -240,6 +240,7 @@ class MemosGatekeeper:
         timeout_seconds: float = 15.0,
         max_tokens: int = 4096,
         stream: bool = True,
+        reasoning_effort: str | None = "none",
         ai_classifier: AIClassifierFn | None = None,
     ) -> None:
         self.enabled = enabled
@@ -251,6 +252,7 @@ class MemosGatekeeper:
         self.timeout_seconds = max(1.0, float(timeout_seconds))
         self.max_tokens = max(256, int(max_tokens))
         self.stream = bool(stream)
+        self.reasoning_effort = reasoning_effort
         self._ai_classifier = ai_classifier
 
     async def _classify_with_ai(
@@ -283,6 +285,8 @@ class MemosGatekeeper:
             "temperature": 0,
             "max_tokens": self.max_tokens,
         }
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
         if self.stream:
             body["stream"] = True
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
