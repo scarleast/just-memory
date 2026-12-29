@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -559,6 +560,277 @@ def _install_hy_memory_kuzu_update_node_guard() -> bool:
     KuzuGraphStore.update_node = _guarded_update_node
     return True
 
+_LLM_STREAM_GUARD_STATE: dict[str, Any] = {
+    "stream_enabled": True,
+    "min_max_tokens": None,
+}
+
+
+def _extract_delta_reasoning(delta: Any) -> str:
+    """Extract reasoning text fragment from an OpenAI-compatible stream delta."""
+    rc = getattr(delta, "reasoning_content", None)
+    if isinstance(rc, str) and rc:
+        return rc
+    psf = getattr(delta, "provider_specific_fields", None)
+    if isinstance(psf, dict):
+        prc = psf.get("reasoning_content")
+        if isinstance(prc, str) and prc:
+            return prc
+    alt = getattr(delta, "reasoning", None)
+    if isinstance(alt, str) and alt:
+        return alt
+    return ""
+
+
+def _merge_stream_tool_calls(
+    acc: dict[int, dict[str, Any]],
+    raw_tool_calls: Any,
+) -> None:
+    """Merge incremental OpenAI stream tool_call deltas into an index-keyed map."""
+    if not raw_tool_calls:
+        return
+    for pos, tc in enumerate(raw_tool_calls):
+        raw_index = getattr(tc, "index", None)
+        idx = int(raw_index) if isinstance(raw_index, int) else pos
+        entry = acc.setdefault(
+            idx,
+            {
+                "id": "",
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            },
+        )
+        tc_id = getattr(tc, "id", None)
+        if tc_id:
+            entry["id"] = str(tc_id)
+        tc_type = getattr(tc, "type", None)
+        if tc_type:
+            entry["type"] = str(tc_type)
+        fn = getattr(tc, "function", None)
+        if fn is not None:
+            fn_name = getattr(fn, "name", None)
+            if fn_name:
+                entry["function"]["name"] += str(fn_name)
+            fn_args = getattr(fn, "arguments", None)
+            if fn_args:
+                entry["function"]["arguments"] += str(fn_args)
+
+
+def _install_hy_memory_llm_stream_guard(
+    *,
+    stream_enabled: bool = True,
+    min_max_tokens: int | None = None,
+) -> bool:
+    """Patch hy-memory LLMProvider._chat_completions to stream and enforce a max_tokens floor.
+
+    Streaming keeps long-running generations active across proxies and gateways,
+    while the max_tokens floor prevents reasoning models from exhausting the
+    completion budget on hidden thinking and returning empty replies (502).
+    Re-calling updates the active settings while keeping the wrapper idempotent.
+    """
+    _LLM_STREAM_GUARD_STATE["stream_enabled"] = bool(stream_enabled)
+    _LLM_STREAM_GUARD_STATE["min_max_tokens"] = (
+        int(min_max_tokens) if min_max_tokens is not None else None
+    )
+
+    try:
+        from hy_memory.agent import llm_provider as llm_mod
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory LLM stream guard installation: %s", exc)
+        return False
+
+    llm_cls = getattr(llm_mod, "LLMProvider", None)
+    orig = getattr(llm_cls, "_chat_completions", None) if llm_cls is not None else None
+    if llm_cls is None or orig is None:
+        logger.debug("Skipping hy-memory LLM stream guard: LLMProvider._chat_completions missing")
+        return False
+    if getattr(orig, "_pm_llm_stream_guard", False):
+        return True
+
+    async def _guarded_chat_completions(
+        self: Any,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int,
+        temperature: float | None = None,
+        stop: list[str] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any | None = None,
+    ) -> Any:
+        configured_floor = _LLM_STREAM_GUARD_STATE.get("min_max_tokens")
+        if configured_floor is None:
+            configured_floor = getattr(getattr(self, "config", None), "llm", None)
+            configured_floor = getattr(configured_floor, "max_tokens", 0) or 0
+        effective_max_tokens = max(int(max_tokens or 0), int(configured_floor or 0))
+
+        if not _LLM_STREAM_GUARD_STATE.get("stream_enabled", True):
+            return await orig(
+                self,
+                messages,
+                max_tokens=effective_max_tokens,
+                temperature=temperature,
+                stop=stop,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+
+        from openai import AsyncOpenAI
+
+        api_key, base_url = self._resolve_endpoint()
+        loop = asyncio.get_running_loop()
+        base_api_key = (api_key or "").split("?", 1)[0]
+        client_key = (base_url or "", base_api_key, self._llm_config.timeout)
+        clients = self._clients.setdefault(loop, {})
+        client = clients.get(client_key)
+        if client is None:
+            client_options: dict[str, Any] = {
+                "api_key": base_api_key,
+                "base_url": base_url,
+                "timeout": self._llm_config.timeout,
+                "max_retries": 0,
+            }
+            transport_factory = getattr(self.config, "http_transport_factory", None)
+            if callable(transport_factory):
+                import httpx
+
+                client_options["http_client"] = httpx.AsyncClient(
+                    transport=transport_factory()
+                )
+            client = AsyncOpenAI(**client_options)
+            clients[client_key] = client
+
+        if not any(m.get("role") == "system" for m in messages):
+            messages = [{"role": "system", "content": ""}] + list(messages)
+
+        kwargs: dict[str, Any] = {
+            "model": self._llm_config.model,
+            "messages": messages,
+            self._llm_config.output_token_parameter: effective_max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        _temp = self._resolve_temperature(temperature)
+        if _temp is not None:
+            kwargs["temperature"] = _temp
+        if stop:
+            kwargs["stop"] = stop
+        if tools:
+            kwargs["tools"] = tools
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
+        request_headers = dict(self._llm_config.extra_headers or {})
+        if api_key:
+            request_headers["Authorization"] = f"Bearer {api_key}"
+        if request_headers:
+            kwargs["extra_headers"] = request_headers
+        if self._llm_config.extra_body:
+            kwargs["extra_body"] = self._llm_config.extra_body
+
+        users = self._client_users.setdefault(loop, {})
+        retired = self._retired_clients.setdefault(loop, set())
+        users[client] = users.get(client, 0) + 1
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_call_acc: dict[int, dict[str, Any]] = {}
+        usage: Any = None
+        response_id = ""
+        model_name = ""
+        finish_reason = ""
+        choices_count = 0
+
+        try:
+            async with llm_mod.llm_slot():
+                try:
+                    stream = await client.chat.completions.create(**kwargs)
+                except Exception as exc:
+                    status = getattr(exc, "status_code", None)
+                    if status == 400 and "stream_options" in str(exc).lower():
+                        retry_kwargs = dict(kwargs)
+                        retry_kwargs.pop("stream_options", None)
+                        stream = await client.chat.completions.create(**retry_kwargs)
+                    else:
+                        raise
+
+                async for chunk in stream:
+                    chunk_id = getattr(chunk, "id", None)
+                    if chunk_id and not response_id:
+                        response_id = str(chunk_id)
+                    chunk_model = getattr(chunk, "model", None)
+                    if chunk_model:
+                        model_name = str(chunk_model)
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    choices_count = max(choices_count, len(choices))
+                    choice0 = choices[0]
+                    ch_finish = getattr(choice0, "finish_reason", None)
+                    if ch_finish:
+                        finish_reason = str(ch_finish)
+                    delta = getattr(choice0, "delta", None)
+                    if delta is None:
+                        continue
+                    delta_content = getattr(delta, "content", None)
+                    if isinstance(delta_content, str) and delta_content:
+                        content_parts.append(delta_content)
+                    delta_reasoning = _extract_delta_reasoning(delta)
+                    if delta_reasoning:
+                        reasoning_parts.append(delta_reasoning)
+                    _merge_stream_tool_calls(tool_call_acc, getattr(delta, "tool_calls", None))
+        except Exception:
+            if clients.get(client_key) is client:
+                clients.pop(client_key)
+            retired.add(client)
+            raise
+        finally:
+            users[client] -= 1
+            if users[client] == 0:
+                users.pop(client)
+                if client in retired:
+                    try:
+                        closed = client.close()
+                        if asyncio.iscoroutine(closed):
+                            await closed
+                    except Exception:
+                        pass
+                    else:
+                        retired.discard(client)
+
+        if choices_count == 0 and not content_parts and not reasoning_parts and not tool_call_acc:
+            raise ValueError("LLM stream returned empty choices (no completion).")
+
+        reasoning_text = "".join(reasoning_parts)
+        reasoning_content, reasoning_tokens = self._extract_reasoning(
+            SimpleNamespace(reasoning_content=reasoning_text),
+            usage,
+        )
+        tool_calls = (
+            [tool_call_acc[k] for k in sorted(tool_call_acc)]
+            if tool_call_acc
+            else None
+        )
+        return llm_mod.LLMResponse(
+            content="".join(content_parts),
+            tokens_used=getattr(usage, "total_tokens", 0) or 0 if usage else 0,
+            prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0 if usage else 0,
+            completion_tokens=getattr(usage, "completion_tokens", 0) or 0 if usage else 0,
+            model=model_name or self._llm_config.model,
+            finish_reason=finish_reason,
+            response_id=response_id,
+            choices_count=choices_count,
+            reasoning_content=reasoning_content,
+            reasoning_tokens=reasoning_tokens,
+            tool_calls=tool_calls,
+        )
+
+    _guarded_chat_completions._pm_llm_stream_guard = True  # type: ignore[attr-defined]
+    llm_cls._chat_completions = _guarded_chat_completions
+    return True
+
+
 class HyMemoryAdapter:
     """Async adapter wrapping Tencent Hunyuan's synchronous HyMemoryClient.
 
@@ -614,6 +886,9 @@ class HyMemoryAdapter:
                 "model": settings.memory_llm_model,
                 "api_key": api_key,
                 "base_url": settings.magpie_base_url,
+                "max_tokens": settings.memory_llm_max_tokens,
+                "agent_max_tokens": settings.memory_agent_max_tokens,
+                "timeout": settings.memory_llm_timeout,
             },
             "embedder": {
                 "provider": "openai",
@@ -637,6 +912,10 @@ class HyMemoryAdapter:
 
             _install_hy_memory_s2_review_guard()
             _install_hy_memory_kuzu_update_node_guard()
+            _install_hy_memory_llm_stream_guard(
+                stream_enabled=self._settings.memory_llm_stream,
+                min_max_tokens=self._settings.memory_llm_max_tokens,
+            )
             cfg = self.build_config_dict(self._settings, collection_name=self._collection_name)
             self._client = HyMemoryClient.from_config(cfg, mode=self._settings.hy_memory_mode)
         return self._client

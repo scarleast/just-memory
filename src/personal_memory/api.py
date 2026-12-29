@@ -551,6 +551,8 @@ def create_app(
                 llm_api_key=active_settings.magpie_api_key.get_secret_value(),
                 llm_model=active_settings.memos_gatekeeper_model or active_settings.memory_llm_model,
                 timeout_seconds=active_settings.memos_gatekeeper_timeout_seconds,
+                max_tokens=active_settings.memos_gatekeeper_max_tokens,
+                stream=active_settings.memory_llm_stream,
             )
 
         return await handle_memos_webhook(

@@ -238,6 +238,8 @@ class MemosGatekeeper:
         llm_api_key: str = "",
         llm_model: str = "deepseek-flash",
         timeout_seconds: float = 15.0,
+        max_tokens: int = 4096,
+        stream: bool = True,
         ai_classifier: AIClassifierFn | None = None,
     ) -> None:
         self.enabled = enabled
@@ -247,6 +249,8 @@ class MemosGatekeeper:
         self.llm_api_key = llm_api_key.strip()
         self.llm_model = llm_model.strip() or "deepseek-flash"
         self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self.max_tokens = max(256, int(max_tokens))
+        self.stream = bool(stream)
         self._ai_classifier = ai_classifier
 
     async def _classify_with_ai(
@@ -270,15 +274,49 @@ class MemosGatekeeper:
             "Authorization": f"Bearer {self.llm_api_key}",
             "Content-Type": "application/json",
         }
-        body = {
+        body: dict[str, Any] = {
             "model": self.llm_model,
             "messages": [
                 {"role": "system", "content": _AI_SYSTEM_PROMPT},
                 {"role": "user", "content": user_payload},
             ],
             "temperature": 0,
-            "max_tokens": 2048,
+            "max_tokens": self.max_tokens,
         }
+        if self.stream:
+            body["stream"] = True
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.llm_base_url}/chat/completions",
+                    headers=headers,
+                    json=body,
+                ) as resp:
+                    resp.raise_for_status()
+                    content_type = (resp.headers.get("content-type") or "").lower()
+                    if content_type.startswith("application/json"):
+                        data = json.loads((await resp.aread()).decode("utf-8"))
+                        message_content = data["choices"][0]["message"]["content"]
+                    else:
+                        parts: list[str] = []
+                        async for raw_line in resp.aiter_lines():
+                            line = raw_line.strip()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                break
+                            chunk = json.loads(payload)
+                            choices = chunk.get("choices") or []
+                            if not choices:
+                                continue
+                            delta = choices[0].get("delta") or {}
+                            text = delta.get("content")
+                            if isinstance(text, str) and text:
+                                parts.append(text)
+                        message_content = "".join(parts)
+            return _parse_ai_json(str(message_content or ""))
+
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             resp = await client.post(
                 f"{self.llm_base_url}/chat/completions",

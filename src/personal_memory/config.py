@@ -20,6 +20,10 @@ DEFAULT_MAGPIE_BASE_URL = "https://magpie.gaficat.cn/v1"
 DEFAULT_LLM_MODEL = "deepseek-flash"
 DEFAULT_EMBEDDER_MODEL = "zhipu/embedding-3"
 DEFAULT_EMBEDDING_DIMS = 2048
+DEFAULT_LLM_MAX_TOKENS = 8192
+DEFAULT_AGENT_MAX_TOKENS = 8192
+DEFAULT_LLM_TIMEOUT = 120
+DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS = 4096
 
 
 class ConfigError(ValueError):
@@ -136,6 +140,10 @@ class Settings(BaseSettings):
 
     # Models routed through Magpie
     memory_llm_model: str = Field(default=DEFAULT_LLM_MODEL)
+    memory_llm_max_tokens: int = Field(default=DEFAULT_LLM_MAX_TOKENS, ge=256)
+    memory_agent_max_tokens: int = Field(default=DEFAULT_AGENT_MAX_TOKENS, ge=256)
+    memory_llm_stream: bool = Field(default=True)
+    memory_llm_timeout: int = Field(default=DEFAULT_LLM_TIMEOUT, ge=5)
     memory_embedder_model: str = Field(default=DEFAULT_EMBEDDER_MODEL)
     memory_embedding_dims: int = Field(default=DEFAULT_EMBEDDING_DIMS, ge=1)
 
@@ -156,6 +164,7 @@ class Settings(BaseSettings):
     memos_gatekeeper_model: str | None = Field(default=None)
     memos_gatekeeper_min_chars: int = Field(default=12, ge=0)
     memos_gatekeeper_timeout_seconds: float = Field(default=15.0, gt=0)
+    memos_gatekeeper_max_tokens: int = Field(default=DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS, ge=256)
 
     # S3 / MinIO paired voice archive (optional)
     s3_endpoint: str = Field(default="")
@@ -175,6 +184,41 @@ class Settings(BaseSettings):
     def _default_embedding_dims_when_blank(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
             return DEFAULT_EMBEDDING_DIMS
+        return value
+
+    @field_validator("memory_llm_max_tokens", mode="before")
+    @classmethod
+    def _default_llm_max_tokens_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_LLM_MAX_TOKENS
+        return value
+
+    @field_validator("memory_agent_max_tokens", mode="before")
+    @classmethod
+    def _default_agent_max_tokens_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_AGENT_MAX_TOKENS
+        return value
+
+    @field_validator("memory_llm_stream", mode="before")
+    @classmethod
+    def _default_llm_stream_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return True
+        return value
+
+    @field_validator("memory_llm_timeout", mode="before")
+    @classmethod
+    def _default_llm_timeout_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_LLM_TIMEOUT
+        return value
+
+    @field_validator("memos_gatekeeper_max_tokens", mode="before")
+    @classmethod
+    def _default_gatekeeper_max_tokens_when_blank(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_MEMOS_GATEKEEPER_MAX_TOKENS
         return value
 
     @field_validator("hy_memory_mode", mode="before")

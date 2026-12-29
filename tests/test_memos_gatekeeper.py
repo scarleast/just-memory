@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pathlib import Path
 from typing import Any
 
@@ -322,3 +324,81 @@ async def test_webhook_routing_framing_and_update_cascade_delete(tmp_path: Path)
         )
         if r.source_ref == "memos/tech1"
     ] == []
+
+
+async def test_gatekeeper_ai_streaming_and_json_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json as _json
+
+    import httpx
+
+    captured: list[dict[str, object]] = []
+    mode = {"ct": "text/event-stream"}
+
+    class _FakeStreamResp:
+        def __init__(self, headers: dict[str, str], body: bytes) -> None:
+            self.headers = headers
+            self._body = body
+
+        def raise_for_status(self) -> None:
+            return None
+
+        async def aread(self) -> bytes:
+            return self._body
+
+        async def aiter_lines(self):
+            for line in self._body.decode("utf-8").splitlines():
+                yield line
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _FakeAsyncClient:
+        def __init__(self, timeout: float) -> None:
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method: str, url: str, headers: dict[str, str], json: dict[str, object]):
+            captured.append({"method": method, "url": url, "json": json})
+            if mode["ct"] == "text/event-stream":
+                part1 = "{\"ingest\": true, "
+                part2 = "\"domain\": \"thought\", \"kind\": \"self_thought\", \"reason\": \"ok\"}"
+                c1 = _json.dumps({"choices": [{"delta": {"content": part1}}]})
+                c2 = _json.dumps({"choices": [{"delta": {"content": part2}}]})
+                body = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n".encode()
+                return _FakeStreamResp({"content-type": "text/event-stream"}, body)
+            msg = {
+                "ingest": False,
+                "domain": "thought",
+                "kind": "noise",
+                "reason": "json",
+            }
+            payload = _json.dumps({"choices": [{"message": {"content": _json.dumps(msg)}}]}).encode()
+            return _FakeStreamResp({"content-type": "application/json"}, payload)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    gk = MemosGatekeeper(
+        enabled=True,
+        ai_enabled=True,
+        llm_base_url="http://magpie:3425/v1",
+        llm_api_key="test-key",
+        llm_model="group/just-memory",
+    )
+    res_sse = await gk.evaluate(content="今天突然想到一个改进个人知识库的架构方案", tags=[])
+    assert captured[-1]["json"]["max_tokens"] == 4096
+    assert captured[-1]["json"]["stream"] is True
+    assert res_sse.ingest is True
+    assert res_sse.stage == "ai"
+
+    mode["ct"] = "application/json"
+    res_json = await gk.evaluate(content="今天突然想到另一个改进个人知识库的架构方案", tags=[])
+    assert res_json.ingest is False
+    assert res_json.reason == "json"

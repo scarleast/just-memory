@@ -235,3 +235,54 @@ def test_settings_graph_and_language_defaults_and_parsing(
     assert loaded_blank.hy_memory_language is None
 
 
+def test_settings_llm_stream_and_max_tokens_defaults_and_parsing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "MEMORY_LLM_MAX_TOKENS",
+        "MEMORY_AGENT_MAX_TOKENS",
+        "MEMORY_LLM_STREAM",
+        "MEMORY_LLM_TIMEOUT",
+        "MEMOS_GATEKEEPER_MAX_TOKENS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert defaults.memory_llm_max_tokens == 8192
+    assert defaults.memory_agent_max_tokens == 8192
+    assert defaults.memory_llm_stream is True
+    assert defaults.memory_llm_timeout == 120
+    assert defaults.memos_gatekeeper_max_tokens == 4096
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MEMORY_LLM_MAX_TOKENS=6144\n"
+        "MEMORY_AGENT_MAX_TOKENS=10240\n"
+        "MEMORY_LLM_STREAM=false\n"
+        "MEMORY_LLM_TIMEOUT=90\n"
+        "MEMOS_GATEKEEPER_MAX_TOKENS=3072\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(env_file=env_file)
+    assert loaded.memory_llm_max_tokens == 6144
+    assert loaded.memory_agent_max_tokens == 10240
+    assert loaded.memory_llm_stream is False
+    assert loaded.memory_llm_timeout == 90
+    assert loaded.memos_gatekeeper_max_tokens == 3072
+
+    blank_env = tmp_path / ".env.blank"
+    blank_env.write_text(
+        "MEMORY_LLM_MAX_TOKENS=\n"
+        "MEMORY_AGENT_MAX_TOKENS=   \n"
+        "MEMORY_LLM_STREAM=\n"
+        "MEMORY_LLM_TIMEOUT=\n"
+        "MEMOS_GATEKEEPER_MAX_TOKENS=\n",
+        encoding="utf-8",
+    )
+    loaded_blank = load_settings(env_file=blank_env)
+    assert loaded_blank.memory_llm_max_tokens == 8192
+    assert loaded_blank.memory_agent_max_tokens == 8192
+    assert loaded_blank.memory_llm_stream is True
+    assert loaded_blank.memory_llm_timeout == 120
+    assert loaded_blank.memos_gatekeeper_max_tokens == 4096

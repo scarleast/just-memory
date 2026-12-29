@@ -17,6 +17,7 @@ from personal_memory.engine import (
     HyMemoryAdapter,
     MemoryEngine,
     _install_hy_memory_kuzu_update_node_guard,
+    _install_hy_memory_llm_stream_guard,
     _install_hy_memory_s2_review_guard,
     _reconcile_s2_reviewed_source_counts,
 )
@@ -614,3 +615,209 @@ async def test_live_hy_memory_magpie_smoke(tmp_path: Path) -> None:
         await adapter.delete_all(owner="user:smoke_test")
     finally:
         await adapter.close()
+
+
+def test_build_config_dict_includes_llm_budget_and_timeout(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        magpie_api_key="test-key",
+        data_dir=tmp_path / "data",
+        memory_llm_max_tokens=8192,
+        memory_agent_max_tokens=8192,
+        memory_llm_timeout=95,
+    )
+    cfg = HyMemoryAdapter.build_config_dict(settings)
+    assert cfg["llm"]["max_tokens"] == 8192
+    assert cfg["llm"]["agent_max_tokens"] == 8192
+    assert cfg["llm"]["timeout"] == 95
+
+
+async def test_hy_memory_llm_stream_guard_accumulates_and_enforces_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import sys
+    import types
+    import weakref
+    from dataclasses import dataclass
+
+    import openai
+    from hy_memory.agent import llm_provider as llm_mod
+
+    monkeypatch.setattr(llm_mod, "llm_slot", lambda: _NoopAsyncCtx())
+    orig_method = llm_mod.LLMProvider._chat_completions
+    monkeypatch.setattr(llm_mod.LLMProvider, "_chat_completions", orig_method)
+
+    @dataclass
+    class _StubUsage:
+        prompt_tokens: int
+        completion_tokens: int
+        total_tokens: int
+        completion_tokens_details: Any = None
+
+    class _FakeStream:
+        def __init__(self, chunks: list[Any]) -> None:
+            self._chunks = chunks
+
+        def __aiter__(self) -> Any:
+            self._iter = iter(self._chunks)
+            return self
+
+        async def __anext__(self) -> Any:
+            try:
+                return next(self._iter)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    calls: list[dict[str, Any]] = []
+    mode = {"behavior": "full"}
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            calls.append(dict(kwargs))
+            if mode["behavior"] == "reject_stream_options" and "stream_options" in kwargs:
+                err = RuntimeError("Unknown parameter: stream_options")
+                err.status_code = 400  # type: ignore[attr-defined]
+                raise err
+            if mode["behavior"] == "empty":
+                return _FakeStream([types.SimpleNamespace(id="id-empty", model="m1", choices=[], usage=None)])
+            return _FakeStream(
+                [
+                    types.SimpleNamespace(
+                        id="resp-1",
+                        model="group/just-memory",
+                        usage=None,
+                        choices=[
+                            types.SimpleNamespace(
+                                finish_reason=None,
+                                delta=types.SimpleNamespace(
+                                    content="Hel",
+                                    reasoning_content="think ",
+                                    tool_calls=[
+                                        types.SimpleNamespace(
+                                            index=0,
+                                            id="call_1",
+                                            type="function",
+                                            function=types.SimpleNamespace(name="get_", arguments="{\"a\":"),
+                                        )
+                                    ],
+                                ),
+                            )
+                        ],
+                    ),
+                    types.SimpleNamespace(
+                        id="resp-1",
+                        model="group/just-memory",
+                        usage=None,
+                        choices=[
+                            types.SimpleNamespace(
+                                finish_reason="stop",
+                                delta=types.SimpleNamespace(
+                                    content="lo",
+                                    reasoning_content="done",
+                                    tool_calls=[
+                                        types.SimpleNamespace(
+                                            index=0,
+                                            id=None,
+                                            type=None,
+                                            function=types.SimpleNamespace(name="info", arguments="1}"),
+                                        )
+                                    ],
+                                ),
+                            )
+                        ],
+                    ),
+                    # Trailing usage-only chunk with empty choices must not fail
+                    types.SimpleNamespace(
+                        id="resp-1",
+                        model="group/just-memory",
+                        usage=_StubUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                        choices=[],
+                    ),
+                ]
+            )
+
+    class _FakeAsyncOpenAI:
+        def __init__(self, **_: Any) -> None:
+            self.chat = types.SimpleNamespace(completions=_FakeCompletions())
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", _FakeAsyncOpenAI)
+
+    # Install guard twice -> idempotent wrapper
+    assert _install_hy_memory_llm_stream_guard(stream_enabled=True, min_max_tokens=8192) is True
+    wrapped = llm_mod.LLMProvider._chat_completions
+    assert _install_hy_memory_llm_stream_guard(stream_enabled=True, min_max_tokens=8192) is True
+    assert llm_mod.LLMProvider._chat_completions is wrapped
+
+    provider = llm_mod.LLMProvider.__new__(llm_mod.LLMProvider)
+    provider.config = types.SimpleNamespace(http_transport_factory=None, llm=types.SimpleNamespace(max_tokens=8192))
+    provider._llm_config = llm_mod.LLMConfig(
+        model="group/just-memory",
+        api_key="test-key",
+        base_url="http://magpie:3425/v1",
+        timeout=60,
+        output_token_parameter="max_tokens",
+    )
+    provider._clients = weakref.WeakKeyDictionary()
+    provider._client_users = weakref.WeakKeyDictionary()
+    provider._retired_clients = weakref.WeakKeyDictionary()
+    provider._resolve_endpoint = lambda: ("test-key", "http://magpie:3425/v1")
+    provider._resolve_temperature = lambda t: t
+
+    # 1. Full stream: content + reasoning + tool_calls + trailing usage chunk + max_tokens floor
+    resp = await provider._chat_completions([{"role": "user", "content": "hi"}], max_tokens=500)
+    assert calls[-1]["stream"] is True
+    assert calls[-1]["stream_options"] == {"include_usage": True}
+    assert calls[-1]["max_tokens"] == 8192
+    assert resp.content == "Hello"
+    assert resp.reasoning_content == "think done"
+    assert resp.tokens_used == 15
+    assert resp.prompt_tokens == 10
+    assert resp.completion_tokens == 5
+    assert resp.finish_reason == "stop"
+    assert resp.response_id == "resp-1"
+    assert resp.tool_calls == [
+        {"id": "call_1", "type": "function", "function": {"name": "get_info", "arguments": "{\"a\":1}"}}
+    ]
+
+    # 2. stream_options 400 fallback retries once without stream_options
+    calls.clear()
+    mode["behavior"] = "reject_stream_options"
+    resp2 = await provider._chat_completions([{"role": "user", "content": "hi"}], max_tokens=9000)
+    assert len(calls) == 2
+    assert "stream_options" in calls[0]
+    assert "stream_options" not in calls[1]
+    assert calls[1]["max_tokens"] == 9000
+    assert resp2.content == "Hello"
+
+    # 3. Empty stream raises ValueError
+    mode["behavior"] = "empty"
+    with pytest.raises(ValueError, match="empty choices"):
+        await provider._chat_completions([{"role": "user", "content": "hi"}], max_tokens=500)
+
+    # 4. stream_enabled=False delegates to original non-streaming implementation with floor applied
+    seen_orig: list[int] = []
+
+    async def _stub_orig(self: Any, messages: Any, *, max_tokens: int, **_: Any) -> Any:
+        seen_orig.append(max_tokens)
+        return "orig-ok"
+
+    _stub_orig._pm_llm_stream_guard = False  # type: ignore[attr-defined]
+    monkeypatch.setattr(llm_mod.LLMProvider, "_chat_completions", _stub_orig)
+    assert _install_hy_memory_llm_stream_guard(stream_enabled=False, min_max_tokens=8192) is True
+    assert await provider._chat_completions([{"role": "user", "content": "hi"}], max_tokens=1024) == "orig-ok"
+    assert seen_orig == [8192]
+
+    # Ensure loop/sys references satisfy linters
+    assert asyncio is not None and sys is not None
+
+
+class _NoopAsyncCtx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
