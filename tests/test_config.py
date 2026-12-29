@@ -294,7 +294,7 @@ def test_settings_embedder_max_tokens_default_and_parsing(
 ) -> None:
     monkeypatch.delenv("MEMORY_EMBEDDER_MAX_TOKENS", raising=False)
     defaults = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert defaults.memory_embedder_max_tokens == 2500
+    assert defaults.memory_embedder_max_tokens == 1600
 
     env_file = tmp_path / ".env"
     env_file.write_text("MEMORY_EMBEDDER_MAX_TOKENS=2000\n", encoding="utf-8")
@@ -302,7 +302,7 @@ def test_settings_embedder_max_tokens_default_and_parsing(
 
     blank_env = tmp_path / ".env.blank"
     blank_env.write_text("MEMORY_EMBEDDER_MAX_TOKENS=   \n", encoding="utf-8")
-    assert load_settings(env_file=blank_env).memory_embedder_max_tokens == 2500
+    assert load_settings(env_file=blank_env).memory_embedder_max_tokens == 1600
 
 
 def test_settings_reasoning_effort_tiers_and_validation(
