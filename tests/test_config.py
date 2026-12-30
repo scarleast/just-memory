@@ -250,7 +250,7 @@ def test_settings_llm_stream_and_max_tokens_defaults_and_parsing(
 
     defaults = Settings(_env_file=None)  # type: ignore[call-arg]
     assert defaults.memory_llm_max_tokens == 8192
-    assert defaults.memory_agent_max_tokens == 8192
+    assert defaults.memory_agent_max_tokens == 24576
     assert defaults.memory_llm_stream is True
     assert defaults.memory_llm_timeout == 120
     assert defaults.memos_gatekeeper_max_tokens == 4096
@@ -282,7 +282,7 @@ def test_settings_llm_stream_and_max_tokens_defaults_and_parsing(
     )
     loaded_blank = load_settings(env_file=blank_env)
     assert loaded_blank.memory_llm_max_tokens == 8192
-    assert loaded_blank.memory_agent_max_tokens == 8192
+    assert loaded_blank.memory_agent_max_tokens == 24576
     assert loaded_blank.memory_llm_stream is True
     assert loaded_blank.memory_llm_timeout == 120
     assert loaded_blank.memos_gatekeeper_max_tokens == 4096
@@ -322,7 +322,7 @@ def test_settings_reasoning_effort_tiers_and_validation(
     defaults = Settings(_env_file=None)  # type: ignore[call-arg]
     assert defaults.memory_llm_reasoning_effort == "low"
     assert defaults.memory_evolve_llm_model is None
-    assert defaults.memory_evolve_llm_reasoning_effort == "medium"
+    assert defaults.memory_evolve_llm_reasoning_effort == "low"
     assert defaults.memos_gatekeeper_reasoning_effort == "none"
 
     env_file = tmp_path / ".env"
@@ -350,7 +350,7 @@ def test_settings_reasoning_effort_tiers_and_validation(
     blank = load_settings(env_file=blank_env)
     assert blank.memory_llm_reasoning_effort == "low"
     assert blank.memory_evolve_llm_model is None
-    assert blank.memory_evolve_llm_reasoning_effort == "medium"
+    assert blank.memory_evolve_llm_reasoning_effort == "low"
     assert blank.memos_gatekeeper_reasoning_effort == "none"
 
     bad_env = tmp_path / ".env.bad"

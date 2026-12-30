@@ -20,6 +20,7 @@ from personal_memory.engine import (
     VALID_SEARCH_MODES,
     EngineMemoryItem,
     EnginePreconditionError,
+    EngineUpstreamError,
     MemoryEngine,
     SearchModeName,
 )
@@ -37,6 +38,10 @@ class PreconditionError(Exception):
 
 class ServiceUnavailableError(Exception):
     """Raised when an optional external backend such as S3 archive is unavailable (HTTP 503)."""
+
+
+class UpstreamEngineError(Exception):
+    """Raised when an upstream LLM/System2 engine operation fails (HTTP 502)."""
 
 
 def _normalize_timestamp(value: str | datetime | None) -> tuple[str | None, datetime | None]:
@@ -1278,6 +1283,8 @@ class MemoryGateway:
             )
         except EnginePreconditionError as exc:
             raise PreconditionError(str(exc)) from exc
+        except EngineUpstreamError as exc:
+            raise UpstreamEngineError(str(exc)) from exc
 
         self._store.write_audit_log(
             AuditLogEntry(
@@ -1335,6 +1342,8 @@ class MemoryGateway:
             )
         except EnginePreconditionError as exc:
             raise PreconditionError(str(exc)) from exc
+        except EngineUpstreamError as exc:
+            raise UpstreamEngineError(str(exc)) from exc
 
         self._store.write_audit_log(
             AuditLogEntry(

@@ -52,6 +52,7 @@ from personal_memory.service import (
     SearchResult,
     ServiceUnavailableError,
     SweepResult,
+    UpstreamEngineError,
 )
 
 
@@ -265,6 +266,10 @@ def create_app(
     @fastapi_app.exception_handler(ServiceUnavailableError)
     async def _handle_service_unavailable_error(_: Request, exc: ServiceUnavailableError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @fastapi_app.exception_handler(UpstreamEngineError)
+    async def _handle_upstream_engine_error(_: Request, exc: UpstreamEngineError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
 
     @fastapi_app.get("/", tags=["discovery"])
     async def discovery_root(request: Request) -> JSONResponse:

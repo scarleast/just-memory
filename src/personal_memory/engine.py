@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -68,6 +69,32 @@ VALID_SEARCH_MODES: frozenset[str] = frozenset({"default", "agentic"})
 
 class EnginePreconditionError(RuntimeError):
     """Raised when an engine operation requires a disabled runtime mode or feature flag."""
+
+
+class EngineUpstreamError(RuntimeError):
+    """Raised when an upstream LLM/System2 engine call fails (e.g. truncated/invalid JSON)."""
+
+
+_ULTRA_PRECONDITION_MARKERS: tuple[str, ...] = (
+    "requires mode='ultra'",
+    'requires mode="ultra"',
+    "mode='ultra'",
+    'mode="ultra"',
+    "ultra mode",
+    "hy_memory_mode=ultra",
+    "system2 is not enabled",
+    "system2writer not available",
+    "system2 writer not available",
+    "system2 not available",
+)
+
+
+def _is_ultra_mode_precondition_error(err: str) -> bool:
+    """Return True only when an error string indicates ultra mode / System2 is disabled."""
+    lower = (err or "").strip().lower()
+    if not lower:
+        return False
+    return any(marker in lower for marker in _ULTRA_PRECONDITION_MARKERS)
 
 
 def _utc_now_iso() -> str:
@@ -577,6 +604,7 @@ _LLM_TIER_LOCK = threading.Lock()
 _LLM_STREAM_GUARD_STATE: dict[str, Any] = {
     "stream_enabled": True,
     "min_max_tokens": None,
+    "s2_min_max_tokens": None,
     "s1_reasoning_effort": None,
     "s2_model": None,
     "s2_reasoning_effort": None,
@@ -667,6 +695,7 @@ def _install_hy_memory_llm_stream_guard(
     *,
     stream_enabled: bool = True,
     min_max_tokens: int | None = None,
+    s2_min_max_tokens: int | None = None,
     s1_reasoning_effort: str | None = None,
     s2_model: str | None = None,
     s2_reasoning_effort: str | None = None,
@@ -679,6 +708,9 @@ def _install_hy_memory_llm_stream_guard(
     _LLM_STREAM_GUARD_STATE["stream_enabled"] = bool(stream_enabled)
     _LLM_STREAM_GUARD_STATE["min_max_tokens"] = (
         int(min_max_tokens) if min_max_tokens is not None else None
+    )
+    _LLM_STREAM_GUARD_STATE["s2_min_max_tokens"] = (
+        int(s2_min_max_tokens) if s2_min_max_tokens is not None else None
     )
     _LLM_STREAM_GUARD_STATE["s1_reasoning_effort"] = s1_reasoning_effort
     _LLM_STREAM_GUARD_STATE["s2_model"] = s2_model
@@ -708,11 +740,25 @@ def _install_hy_memory_llm_stream_guard(
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any | None = None,
     ) -> Any:
+        with _LLM_TIER_LOCK:
+            is_s2 = int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 0)) > 0
+            s2_model = _LLM_STREAM_GUARD_STATE.get("s2_model")
+            effective_effort = (
+                _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort")
+                if is_s2
+                else _LLM_STREAM_GUARD_STATE.get("s1_reasoning_effort")
+            )
+            s2_floor = _LLM_STREAM_GUARD_STATE.get("s2_min_max_tokens") if is_s2 else None
+
         configured_floor = _LLM_STREAM_GUARD_STATE.get("min_max_tokens")
         if configured_floor is None:
             configured_floor = getattr(getattr(self, "config", None), "llm", None)
             configured_floor = getattr(configured_floor, "max_tokens", 0) or 0
-        effective_max_tokens = max(int(max_tokens or 0), int(configured_floor or 0))
+        effective_max_tokens = max(
+            int(max_tokens or 0),
+            int(configured_floor or 0),
+            int(s2_floor or 0),
+        )
 
         messages = _strip_empty_system_messages(list(messages))
 
@@ -752,14 +798,6 @@ def _install_hy_memory_llm_stream_guard(
             client = AsyncOpenAI(**client_options)
             clients[client_key] = client
 
-        with _LLM_TIER_LOCK:
-            is_s2 = int(_LLM_STREAM_GUARD_STATE.get("s2_depth", 0)) > 0
-            s2_model = _LLM_STREAM_GUARD_STATE.get("s2_model")
-            effective_effort = (
-                _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort")
-                if is_s2
-                else _LLM_STREAM_GUARD_STATE.get("s1_reasoning_effort")
-            )
         effective_model = (s2_model or self._llm_config.model) if is_s2 else self._llm_config.model
 
         kwargs: dict[str, Any] = {
@@ -805,19 +843,22 @@ def _install_hy_memory_llm_stream_guard(
         try:
             async with llm_mod.llm_slot():
                 create_kwargs = dict(kwargs)
-                for _retry_idx in range(3):
+                for _retry_idx in range(4):
                     try:
                         stream = await client.chat.completions.create(**create_kwargs)
                         break
                     except Exception as exc:
                         status = getattr(exc, "status_code", None)
                         err_lower = str(exc).lower()
-                        if status == 400 and _retry_idx < 2:
+                        if status == 400 and _retry_idx < 3:
                             if "stream_options" in err_lower and "stream_options" in create_kwargs:
                                 create_kwargs.pop("stream_options", None)
                                 continue
                             if "reasoning_effort" in err_lower and "reasoning_effort" in create_kwargs:
-                                create_kwargs.pop("reasoning_effort", None)
+                                if create_kwargs.get("reasoning_effort") == "none":
+                                    create_kwargs["reasoning_effort"] = "low"
+                                else:
+                                    create_kwargs.pop("reasoning_effort", None)
                                 continue
                         raise
 
@@ -940,6 +981,491 @@ def _install_hy_memory_embed_truncate_guard(*, max_tokens: int) -> bool:
     return True
 
 
+def _recover_partial_operations_json(text: str) -> list[dict[str, Any]] | None:
+    """Recover complete top-level operation dicts from a truncated JSON array response."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    search_regions: list[str] = []
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*)$", text, flags=re.IGNORECASE)
+    if fence_match:
+        search_regions.append(fence_match.group(1))
+    search_regions.append(text)
+
+    decoder = json.JSONDecoder()
+    for region in search_regions:
+        search_pos = 0
+        while True:
+            array_start = region.find("[", search_pos)
+            if array_start < 0:
+                break
+            pos = array_start + 1
+            length = len(region)
+            recovered: list[dict[str, Any]] = []
+            while pos < length:
+                while pos < length and region[pos] in " \t\r\n,":
+                    pos += 1
+                if pos >= length or region[pos] == "]":
+                    break
+                try:
+                    obj, end_pos = decoder.raw_decode(region, pos)
+                except json.JSONDecodeError:
+                    # Truncated trailing object or non-JSON text: stop scanning this array.
+                    break
+                if (
+                    isinstance(obj, dict)
+                    and isinstance(obj.get("op"), str)
+                    and bool(obj["op"].strip())
+                ):
+                    recovered.append(obj)
+                if end_pos <= pos:
+                    break
+                pos = end_pos
+            if recovered:
+                return recovered
+            search_pos = array_start + 1
+    return None
+
+
+def _is_s2_truncation_or_json_failure(result: Any) -> bool:
+    """Return True when a run_system2_agent() result failed due to truncation or invalid JSON."""
+    if not isinstance(result, dict) or result.get("success") is True:
+        return False
+    failure_kind = str(result.get("failure_kind") or "").strip().lower()
+    error_text = str(result.get("error") or result.get("error_message") or "").strip().lower()
+    finish_reason = str(result.get("finish_reason") or "").strip().lower()
+    truncated = bool(result.get("truncated"))
+    return (
+        failure_kind == "invalid_operations_json"
+        or error_text == "invalid_operations_json"
+        or "not a complete json operation array" in error_text
+        or truncated
+        or finish_reason == "length"
+    )
+
+
+def _current_s2_max_tokens(config: Any) -> int:
+    raw_env = os.environ.get("MEMORY_EVOLING_MAX_TOKENS")
+    if raw_env and raw_env.strip().isdigit():
+        return int(raw_env.strip())
+    llm_cfg = getattr(config, "llm", None)
+    agent_mt = getattr(llm_cfg, "agent_max_tokens", None)
+    if isinstance(agent_mt, int) and agent_mt > 0:
+        return agent_mt
+    return 8192
+
+
+def _make_sub_materials(materials: dict[str, Any], facts_slice: list[dict[str, Any]]) -> dict[str, Any]:
+    clusters = list(materials.get("clusters") or [])
+    sub_cluster = dict(clusters[0])
+    sub_cluster["facts"] = list(facts_slice)
+    sub_materials = dict(materials)
+    sub_materials["clusters"] = [sub_cluster]
+    if isinstance(materials.get("stats"), dict):
+        sub_stats = dict(materials["stats"])
+        sub_stats["clustered_facts_count"] = len(facts_slice)
+        sub_materials["stats"] = sub_stats
+    return sub_materials
+
+
+def _collect_handled_ids_for_half(
+    half_result: dict[str, Any],
+    half_facts: list[dict[str, Any]],
+) -> list[str]:
+    explicit = half_result.get("handled_candidate_ids")
+    if isinstance(explicit, list):
+        return [str(nid) for nid in explicit if str(nid)]
+    return [str(fact.get("node_id") or "") for fact in half_facts if fact.get("node_id")]
+
+
+def _install_hy_memory_s2_resilience_guard() -> bool:
+    """Add partial JSON recovery, single retry, and batch bisection to hy-memory System 2."""
+    try:
+        from hy_memory.pipelines import system2_agent as s2_mod
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory S2 resilience guard installation: %s", exc)
+        return False
+
+    orig_parse = getattr(s2_mod, "_parse_operations_json", None)
+    orig_run = getattr(s2_mod, "run_system2_agent", None)
+    if orig_parse is None or orig_run is None:
+        logger.debug("Skipping hy-memory S2 resilience guard: target functions missing")
+        return False
+
+    if not getattr(orig_parse, "_pm_s2_resilience_guard", False):
+        def _guarded_parse_operations_json(text: str) -> list[dict[str, Any]] | None:
+            parsed = orig_parse(text)
+            if parsed is not None:
+                return parsed
+            recovered = _recover_partial_operations_json(text)
+            if recovered:
+                logger.warning(
+                    "[S2-resilience] recovered %d complete ops from truncated JSON",
+                    len(recovered),
+                )
+                return recovered
+            return None
+
+        _guarded_parse_operations_json._pm_s2_resilience_guard = True  # type: ignore[attr-defined]
+        s2_mod._parse_operations_json = _guarded_parse_operations_json
+
+    if getattr(orig_run, "_pm_s2_resilience_guard", False):
+        return True
+
+    async def _run_with_resilience(
+        materials: dict[str, Any],
+        tool_executor: Any,
+        config: Any,
+        max_iterations: int = 10,
+        language: str | None = None,
+        *,
+        _depth: int = 0,
+    ) -> dict[str, Any]:
+        clusters = list(materials.get("clusters") or [])
+        cluster_count = len(clusters)
+        fact_count = sum(len(c.get("facts") or []) for c in clusters)
+
+        result = await orig_run(
+            materials=materials,
+            tool_executor=tool_executor,
+            config=config,
+            max_iterations=max_iterations,
+            language=language,
+        )
+        if not isinstance(result, dict) or result.get("success") is True:
+            return result
+
+        logger.warning(
+            "[S2-resilience] S2 call failed (depth=%d, clusters=%d, facts=%d, "
+            "finish_reason=%r, truncated=%s, completion_tokens=%s, failure_kind=%r, error=%r)",
+            _depth,
+            cluster_count,
+            fact_count,
+            result.get("finish_reason", ""),
+            bool(result.get("truncated", False)),
+            result.get("total_completion_tokens", 0),
+            result.get("failure_kind", ""),
+            result.get("error") or result.get("error_message") or "",
+        )
+
+        if not _is_s2_truncation_or_json_failure(result):
+            return result
+
+        # Step 1: Retry once with downgraded reasoning effort and bumped max_tokens
+        current_tokens = _current_s2_max_tokens(config)
+        bumped_tokens = min(32768, max(current_tokens * 2, 24576))
+        logger.warning(
+            "[S2-resilience] Retrying S2 call (depth=%d, facts=%d) with reasoning_effort='none', max_tokens=%d",
+            _depth,
+            fact_count,
+            bumped_tokens,
+        )
+        prev_env = os.environ.get("MEMORY_EVOLING_MAX_TOKENS")
+        with _LLM_TIER_LOCK:
+            prev_effort = _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort")
+            prev_s2_floor = _LLM_STREAM_GUARD_STATE.get("s2_min_max_tokens")
+            _LLM_STREAM_GUARD_STATE["s2_reasoning_effort"] = "none"
+            _LLM_STREAM_GUARD_STATE["s2_min_max_tokens"] = bumped_tokens
+        os.environ["MEMORY_EVOLING_MAX_TOKENS"] = str(bumped_tokens)
+        try:
+            retry_result = await orig_run(
+                materials=materials,
+                tool_executor=tool_executor,
+                config=config,
+                max_iterations=max_iterations,
+                language=language,
+            )
+        finally:
+            if prev_env is None:
+                os.environ.pop("MEMORY_EVOLING_MAX_TOKENS", None)
+            else:
+                os.environ["MEMORY_EVOLING_MAX_TOKENS"] = prev_env
+            with _LLM_TIER_LOCK:
+                _LLM_STREAM_GUARD_STATE["s2_reasoning_effort"] = prev_effort
+                _LLM_STREAM_GUARD_STATE["s2_min_max_tokens"] = prev_s2_floor
+
+        first_prompt = int(result.get("total_prompt_tokens") or 0)
+        first_comp = int(result.get("total_completion_tokens") or 0)
+        first_elapsed = float(result.get("elapsed_ms") or 0.0)
+
+        if isinstance(retry_result, dict) and retry_result.get("success") is True:
+            merged_retry = dict(retry_result)
+            merged_retry["total_prompt_tokens"] = first_prompt + int(retry_result.get("total_prompt_tokens") or 0)
+            merged_retry["total_completion_tokens"] = first_comp + int(retry_result.get("total_completion_tokens") or 0)
+            merged_retry["total_tokens"] = (
+                merged_retry["total_prompt_tokens"] + merged_retry["total_completion_tokens"]
+            )
+            merged_retry["elapsed_ms"] = first_elapsed + float(retry_result.get("elapsed_ms") or 0.0)
+            return merged_retry
+
+        if isinstance(retry_result, dict):
+            logger.warning(
+                "[S2-resilience] S2 retry failed (depth=%d, facts=%d, finish_reason=%r, "
+                "truncated=%s, completion_tokens=%s, failure_kind=%r, error=%r)",
+                _depth,
+                fact_count,
+                retry_result.get("finish_reason", ""),
+                bool(retry_result.get("truncated", False)),
+                retry_result.get("total_completion_tokens", 0),
+                retry_result.get("failure_kind", ""),
+                retry_result.get("error") or retry_result.get("error_message") or "",
+            )
+
+        retry_prompt = int((retry_result or {}).get("total_prompt_tokens") or 0)
+        retry_comp = int((retry_result or {}).get("total_completion_tokens") or 0)
+        retry_elapsed = float((retry_result or {}).get("elapsed_ms") or 0.0)
+
+        # Step 2: Automatic batch bisection for single cluster with > 4 facts
+        facts = list(clusters[0].get("facts") or []) if cluster_count == 1 else []
+        if (
+            _depth < 3
+            and cluster_count == 1
+            and len(facts) > 4
+            and _is_s2_truncation_or_json_failure(retry_result)
+        ):
+            mid = len(facts) // 2
+            left_facts = facts[:mid]
+            right_facts = facts[mid:]
+            logger.warning(
+                "[S2-resilience] Bisecting S2 batch (depth=%d): %d facts -> %d + %d",
+                _depth,
+                len(facts),
+                len(left_facts),
+                len(right_facts),
+            )
+            left_res = await _run_with_resilience(
+                _make_sub_materials(materials, left_facts),
+                tool_executor,
+                config,
+                max_iterations=max_iterations,
+                language=language,
+                _depth=_depth + 1,
+            )
+            right_res = await _run_with_resilience(
+                _make_sub_materials(materials, right_facts),
+                tool_executor,
+                config,
+                max_iterations=max_iterations,
+                language=language,
+                _depth=_depth + 1,
+            )
+
+            left_ok = isinstance(left_res, dict) and left_res.get("success") is True
+            right_ok = isinstance(right_res, dict) and right_res.get("success") is True
+
+            left_log = list((left_res or {}).get("tool_call_log") or [])
+            right_log = list((right_res or {}).get("tool_call_log") or [])
+            if (
+                isinstance(left_res, dict)
+                and isinstance(right_res, dict)
+                and left_res.get("tool_call_log") is right_res.get("tool_call_log")
+            ):
+                merged_tool_call_log = right_log
+            else:
+                merged_tool_call_log = [*left_log, *right_log]
+
+            merged_tool_calls = [
+                *((left_res or {}).get("tool_calls") or []),
+                *((right_res or {}).get("tool_calls") or []),
+            ]
+            merged_prompt = (
+                first_prompt
+                + retry_prompt
+                + int((left_res or {}).get("total_prompt_tokens") or 0)
+                + int((right_res or {}).get("total_prompt_tokens") or 0)
+            )
+            merged_comp = (
+                first_comp
+                + retry_comp
+                + int((left_res or {}).get("total_completion_tokens") or 0)
+                + int((right_res or {}).get("total_completion_tokens") or 0)
+            )
+            merged_elapsed = (
+                first_elapsed
+                + retry_elapsed
+                + float((left_res or {}).get("elapsed_ms") or 0.0)
+                + float((right_res or {}).get("elapsed_ms") or 0.0)
+            )
+            merged_state_changes = (
+                int((left_res or {}).get("state_change_count") or 0)
+                + int((right_res or {}).get("state_change_count") or 0)
+            )
+            merged_ops = (
+                int((left_res or {}).get("operations_count") or 0)
+                + int((right_res or {}).get("operations_count") or 0)
+            )
+            merged_op_failures = (
+                int((left_res or {}).get("operation_failures") or 0)
+                + int((right_res or {}).get("operation_failures") or 0)
+            )
+            merged_rejected = sorted(
+                {
+                    *map(str, (left_res or {}).get("rejected_candidate_ids") or []),
+                    *map(str, (right_res or {}).get("rejected_candidate_ids") or []),
+                }
+            )
+
+            handled_ids: list[str] = []
+            if left_ok:
+                handled_ids.extend(_collect_handled_ids_for_half(left_res, left_facts))
+            if right_ok:
+                handled_ids.extend(_collect_handled_ids_for_half(right_res, right_facts))
+            deduped_handled = sorted(set(handled_ids))
+
+            if left_ok and right_ok:
+                return {
+                    "success": True,
+                    "tool_calls": merged_tool_calls,
+                    "tool_call_log": merged_tool_call_log,
+                    "agent_reasoning": "\n".join(
+                        part
+                        for part in (
+                            str(left_res.get("agent_reasoning") or "").strip(),
+                            str(right_res.get("agent_reasoning") or "").strip(),
+                        )
+                        if part
+                    ),
+                    "total_prompt_tokens": merged_prompt,
+                    "total_completion_tokens": merged_comp,
+                    "total_tokens": merged_prompt + merged_comp,
+                    "elapsed_ms": merged_elapsed,
+                    "iterations": int(left_res.get("iterations") or 1) + int(right_res.get("iterations") or 1),
+                    "operations_count": merged_ops,
+                    "state_change_count": merged_state_changes,
+                    "operation_failures": merged_op_failures,
+                    "handled_candidate_ids": deduped_handled or None,
+                    "rejected_candidate_ids": merged_rejected,
+                    "finish_reason": str(right_res.get("finish_reason") or left_res.get("finish_reason") or ""),
+                    "truncated": False,
+                    "bisected": True,
+                }
+
+            if (left_ok or right_ok) and deduped_handled:
+                # Partial progress: mark ONLY the succeeded half's handled_candidate_ids as reviewed
+                # so system2_writer checkpoints them safely and picks up the remaining facts on re-scan.
+                failed_half = right_res if left_ok else left_res
+                logger.warning(
+                    "[S2-resilience] Partial bisection progress (depth=%d): %d handled, remaining deferred",
+                    _depth,
+                    len(deduped_handled),
+                )
+                return {
+                    "success": True,
+                    "partial_bisection": True,
+                    "tool_calls": merged_tool_calls,
+                    "tool_call_log": merged_tool_call_log,
+                    "agent_reasoning": str((left_res if left_ok else right_res).get("agent_reasoning") or "").strip(),
+                    "total_prompt_tokens": merged_prompt,
+                    "total_completion_tokens": merged_comp,
+                    "total_tokens": merged_prompt + merged_comp,
+                    "elapsed_ms": merged_elapsed,
+                    "iterations": int((left_res or {}).get("iterations") or 1)
+                    + int((right_res or {}).get("iterations") or 1),
+                    "operations_count": merged_ops,
+                    "state_change_count": merged_state_changes,
+                    "operation_failures": merged_op_failures,
+                    "handled_candidate_ids": deduped_handled,
+                    "rejected_candidate_ids": merged_rejected,
+                    "finish_reason": str((failed_half or {}).get("finish_reason") or ""),
+                    "truncated": False,
+                    "bisected": True,
+                }
+
+            # Both halves failed
+            failed_base = dict(right_res if isinstance(right_res, dict) else (retry_result or result))
+            failed_base["success"] = False
+            failed_base["tool_calls"] = merged_tool_calls
+            failed_base["tool_call_log"] = merged_tool_call_log
+            failed_base["total_prompt_tokens"] = merged_prompt
+            failed_base["total_completion_tokens"] = merged_comp
+            failed_base["total_tokens"] = merged_prompt + merged_comp
+            failed_base["elapsed_ms"] = merged_elapsed
+            failed_base["state_change_count"] = merged_state_changes
+            failed_base["bisected"] = True
+            return failed_base
+
+        return retry_result if isinstance(retry_result, dict) else result
+
+    async def _guarded_run_system2_agent(
+        materials: dict[str, Any],
+        tool_executor: Any,
+        config: Any,
+        max_iterations: int = 10,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        return await _run_with_resilience(
+            materials,
+            tool_executor,
+            config,
+            max_iterations=max_iterations,
+            language=language,
+            _depth=0,
+        )
+
+    _guarded_run_system2_agent._pm_s2_resilience_guard = True  # type: ignore[attr-defined]
+    s2_mod.run_system2_agent = _guarded_run_system2_agent
+    return True
+
+
+def _install_hy_memory_sweeper_kuzu_guard() -> bool:
+    """Fix CrossDomainSweeper._fetch_basics_with_beh for KuzuGraphStore list rows.
+
+    KuzuGraphStore implements async `_run()` returning list-of-list rows rather than
+    Neo4j's list-of-dict rows, causing `_fetch_basics_with_beh` to fail with
+    `TypeError: list indices must be integers or slices, not str`.
+    """
+    try:
+        from hy_memory.pipelines.cross_domain_sweeper import CrossDomainSweeper
+    except Exception as exc:  # pragma: no cover - defensive against upstream refactors
+        logger.debug("Skipping hy-memory sweeper Kuzu guard installation: %s", exc)
+        return False
+
+    orig = getattr(CrossDomainSweeper, "_fetch_basics_with_beh", None)
+    if orig is None:
+        logger.debug("Skipping hy-memory sweeper Kuzu guard: _fetch_basics_with_beh missing")
+        return False
+    if getattr(orig, "_pm_sweeper_kuzu_guard", False):
+        return True
+
+    async def _guarded_fetch_basics_with_beh(self: Any) -> list[dict[str, Any]]:
+        gs = self.graph_store
+        if hasattr(gs, "_run"):
+            rows = await gs._run(
+                "MATCH (m:Memory) WHERE m.isolation_key = $ik "
+                "AND m.layer = 'l6_schema' AND m.status = 'active' "
+                "AND m.beh_embedding IS NOT NULL "
+                "RETURN m.node_id AS node_id, m.content AS content, "
+                "m.embedding AS embedding, m.beh_embedding AS beh_embedding",
+                {"ik": self._isolation_key},
+            )
+            results: list[dict[str, Any]] = []
+            for r in rows or []:
+                if isinstance(r, dict):
+                    results.append(
+                        {
+                            "node_id": r["node_id"],
+                            "content": r["content"],
+                            "embedding": r["embedding"],
+                            "beh_embedding": r["beh_embedding"],
+                        }
+                    )
+                elif isinstance(r, (list, tuple)) and len(r) >= 4:
+                    results.append(
+                        {
+                            "node_id": r[0],
+                            "content": r[1],
+                            "embedding": r[2],
+                            "beh_embedding": r[3],
+                        }
+                    )
+            return results
+        return await orig(self)
+
+    _guarded_fetch_basics_with_beh._pm_sweeper_kuzu_guard = True  # type: ignore[attr-defined]
+    CrossDomainSweeper._fetch_basics_with_beh = _guarded_fetch_basics_with_beh
+    return True
+
+
 class HyMemoryAdapter:
     """Async adapter wrapping Tencent Hunyuan's synchronous HyMemoryClient.
 
@@ -1019,11 +1545,20 @@ class HyMemoryAdapter:
             os.environ["MEMORY_DATA_DIR"] = str(self._settings.hy_memory_dir.resolve())
             from hy_memory import HyMemoryClient
 
+            raw_evoling_mt = os.environ.get("MEMORY_EVOLING_MAX_TOKENS", "").strip()
+            effective_s2_max_tokens = (
+                int(raw_evoling_mt)
+                if raw_evoling_mt.isdigit() and int(raw_evoling_mt) >= 256
+                else self._settings.memory_agent_max_tokens
+            )
             _install_hy_memory_s2_review_guard()
+            _install_hy_memory_s2_resilience_guard()
             _install_hy_memory_kuzu_update_node_guard()
+            _install_hy_memory_sweeper_kuzu_guard()
             _install_hy_memory_llm_stream_guard(
                 stream_enabled=self._settings.memory_llm_stream,
                 min_max_tokens=self._settings.memory_llm_max_tokens,
+                s2_min_max_tokens=effective_s2_max_tokens,
                 s1_reasoning_effort=self._settings.memory_llm_reasoning_effort,
                 s2_model=self._settings.memory_evolve_llm_model,
                 s2_reasoning_effort=self._settings.memory_evolve_llm_reasoning_effort,
@@ -1427,19 +1962,19 @@ class HyMemoryAdapter:
                 resp = await asyncio.to_thread(_sync_evolve)
         except RuntimeError as exc:
             msg = str(exc)
-            if "ultra" in msg.lower():
+            if _is_ultra_mode_precondition_error(msg):
                 raise EnginePreconditionError(
                     "HY_MEMORY_MODE=ultra is required for evolve()"
                 ) from exc
             raise
 
         if not isinstance(resp, dict):
-            raise RuntimeError("Unexpected response from Hy-Memory evolve()")
+            raise EngineUpstreamError("Unexpected response from Hy-Memory evolve()")
         if resp.get("success") is False:
             err = str(resp.get("error") or resp.get("error_message") or "evolve failed")
-            if "system2" in err.lower() or "ultra" in err.lower():
+            if _is_ultra_mode_precondition_error(err):
                 raise EnginePreconditionError(f"HY_MEMORY_MODE=ultra is required for evolve(): {err}")
-            raise RuntimeError(f"Hy-Memory evolve() failed: {err}")
+            raise EngineUpstreamError(f"Hy-Memory evolve() failed: {err}")
         return resp
 
     async def sweep(
@@ -1466,17 +2001,17 @@ class HyMemoryAdapter:
             async with self._write_lock:
                 resp = await asyncio.to_thread(_sync_sweep)
         except RuntimeError as exc:
-            if "ultra" in str(exc).lower():
+            if _is_ultra_mode_precondition_error(str(exc)):
                 raise EnginePreconditionError("HY_MEMORY_MODE=ultra is required for sweep()") from exc
             raise
 
         if not isinstance(resp, dict):
-            raise RuntimeError("Unexpected response from Hy-Memory sweep()")
+            raise EngineUpstreamError("Unexpected response from Hy-Memory sweep()")
         if resp.get("success") is False:
             err = str(resp.get("error") or resp.get("error_message") or "sweep failed")
-            if "system2" in err.lower() or "ultra" in err.lower():
+            if _is_ultra_mode_precondition_error(err):
                 raise EnginePreconditionError(f"HY_MEMORY_MODE=ultra is required for sweep(): {err}")
-            raise RuntimeError(f"Hy-Memory sweep() failed: {err}")
+            raise EngineUpstreamError(f"Hy-Memory sweep() failed: {err}")
         return resp
 
     async def memory_stats(

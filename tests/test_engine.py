@@ -11,15 +11,19 @@ import pytest
 
 from personal_memory.config import Settings, load_settings
 from personal_memory.engine import (
+    _LLM_STREAM_GUARD_STATE,
     EngineMemoryItem,
     EnginePreconditionError,
+    EngineUpstreamError,
     FakeMemoryEngine,
     HyMemoryAdapter,
     MemoryEngine,
     _install_hy_memory_embed_truncate_guard,
     _install_hy_memory_kuzu_update_node_guard,
     _install_hy_memory_llm_stream_guard,
+    _install_hy_memory_s2_resilience_guard,
     _install_hy_memory_s2_review_guard,
+    _install_hy_memory_sweeper_kuzu_guard,
     _llm_tier_scope,
     _reconcile_s2_reviewed_source_counts,
 )
@@ -1104,4 +1108,324 @@ async def test_hy_memory_llm_guard_strips_empty_system_messages(
     assert calls[-1]["messages"] == [
         {"role": "system", "content": "Be concise."},
         {"role": "user", "content": "hi"},
+    ]
+
+
+def test_s2_resilience_partial_json_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hy_memory.pipelines import system2_agent as s2_mod
+
+    orig_parse = s2_mod._parse_operations_json
+    orig_run = s2_mod.run_system2_agent
+    monkeypatch.setattr(s2_mod, "_parse_operations_json", orig_parse)
+    monkeypatch.setattr(s2_mod, "run_system2_agent", orig_run)
+
+    assert _install_hy_memory_s2_resilience_guard() is True
+    wrapped_parse = s2_mod._parse_operations_json
+    assert _install_hy_memory_s2_resilience_guard() is True
+    assert s2_mod._parse_operations_json is wrapped_parse
+
+    # (a) Truncated fenced JSON array: recover complete op dicts and strictly drop cut-off tail
+    truncated_fenced = (
+        "[Note] Here are the ops:\n"
+        "```json\n"
+        "[\n"
+        '  {"op": "create_schema", "content": "偏好手冲 [咖啡]", "evidence_list": ["f1", "f2"]},\n'
+        '  {"op": "skip_fact", "node_id": "f3"},\n'
+        '  {"op": "create_schema", "content": "被截断的尾'
+    )
+    recovered = s2_mod._parse_operations_json(truncated_fenced)
+    assert recovered == [
+        {"op": "create_schema", "content": "偏好手冲 [咖啡]", "evidence_list": ["f1", "f2"]},
+        {"op": "skip_fact", "node_id": "f3"},
+    ]
+
+    # Raw unclosed JSON array without code fence
+    truncated_raw = '[{"op": "add_evidence", "node_id": "s1", "evidence_list": ["f4"]}, {"op": "skip_fact", "nod'
+    assert s2_mod._parse_operations_json(truncated_raw) == [
+        {"op": "add_evidence", "node_id": "s1", "evidence_list": ["f4"]}
+    ]
+
+    # Complete valid JSON still parses normally via original parser
+    valid_json = '```json\n[{"op": "skip_fact", "node_id": "f9"}]\n```'
+    assert s2_mod._parse_operations_json(valid_json) == [{"op": "skip_fact", "node_id": "f9"}]
+
+    # Non-op dict or garbage returns None
+    assert s2_mod._parse_operations_json("totally unparsable garbage") is None
+    assert s2_mod._parse_operations_json('[{"not_an_op": 1}, {"op": "cut') is None
+    assert s2_mod._parse_operations_json('[{"op": "cut_off_first') is None
+
+
+async def test_s2_resilience_guard_retry_with_downgraded_reasoning_and_bumped_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from hy_memory.pipelines import system2_agent as s2_mod
+
+    observed: list[dict[str, Any]] = []
+
+    async def _fake_run_s2(
+        materials: dict[str, Any],
+        tool_executor: Any,
+        config: Any,
+        max_iterations: int = 10,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        observed.append(
+            {
+                "env_max_tokens": os.environ.get("MEMORY_EVOLING_MAX_TOKENS"),
+                "s2_effort": _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort"),
+                "s2_min_max_tokens": _LLM_STREAM_GUARD_STATE.get("s2_min_max_tokens"),
+            }
+        )
+        if len(observed) == 1:
+            return {
+                "success": False,
+                "failure_kind": "invalid_operations_json",
+                "error": "System2 response was not a complete JSON operation array",
+                "finish_reason": "length",
+                "truncated": True,
+                "total_prompt_tokens": 1000,
+                "total_completion_tokens": 12000,
+                "elapsed_ms": 500.0,
+            }
+        return {
+            "success": True,
+            "tool_calls": [{"tool": "create_graph_node", "args": {"op": "create_schema"}}],
+            "tool_call_log": [{"tool": "create_graph_node"}],
+            "total_prompt_tokens": 1100,
+            "total_completion_tokens": 4000,
+            "total_tokens": 5100,
+            "elapsed_ms": 300.0,
+            "state_change_count": 1,
+            "handled_candidate_ids": ["f1", "f2"],
+        }
+
+    monkeypatch.setattr(s2_mod, "run_system2_agent", _fake_run_s2)
+    monkeypatch.setenv("MEMORY_EVOLING_MAX_TOKENS", "12000")
+    monkeypatch.setitem(_LLM_STREAM_GUARD_STATE, "s2_reasoning_effort", "low")
+    monkeypatch.setitem(_LLM_STREAM_GUARD_STATE, "s2_min_max_tokens", 12000)
+
+    assert _install_hy_memory_s2_resilience_guard() is True
+
+    cfg = SimpleNamespace(llm=SimpleNamespace(agent_max_tokens=12000))
+    materials = {"clusters": [{"facts": [{"node_id": "f1"}, {"node_id": "f2"}]}]}
+    res = await s2_mod.run_system2_agent(
+        materials=materials,
+        tool_executor=SimpleNamespace(tool_call_log=[]),
+        config=cfg,
+    )
+
+    assert res["success"] is True
+    assert len(observed) == 2
+    assert observed[0] == {"env_max_tokens": "12000", "s2_effort": "low", "s2_min_max_tokens": 12000}
+    # Retry bumps max_tokens to min(32768, max(12000*2, 24576)) == 24576 and forces reasoning_effort="none"
+    assert observed[1] == {"env_max_tokens": "24576", "s2_effort": "none", "s2_min_max_tokens": 24576}
+    assert res["total_prompt_tokens"] == 2100
+    assert res["total_completion_tokens"] == 16000
+    assert res["elapsed_ms"] == 800.0
+    # Environment and guard state are cleanly restored after retry
+    assert os.environ.get("MEMORY_EVOLING_MAX_TOKENS") == "12000"
+    assert _LLM_STREAM_GUARD_STATE.get("s2_reasoning_effort") == "low"
+    assert _LLM_STREAM_GUARD_STATE.get("s2_min_max_tokens") == 12000
+
+
+async def test_s2_resilience_guard_bisects_cluster_and_merges_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from hy_memory.pipelines import system2_agent as s2_mod
+
+    seen_sizes: list[int] = []
+
+    async def _fake_run_s2(
+        materials: dict[str, Any],
+        tool_executor: Any,
+        config: Any,
+        max_iterations: int = 10,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        facts = materials["clusters"][0]["facts"]
+        seen_sizes.append(len(facts))
+        if len(facts) > 4:
+            return {
+                "success": False,
+                "failure_kind": "invalid_operations_json",
+                "error": "System2 response was not a complete JSON operation array",
+                "finish_reason": "length",
+                "truncated": True,
+                "total_prompt_tokens": 100,
+                "total_completion_tokens": 200,
+                "elapsed_ms": 50.0,
+            }
+        ids = [f["node_id"] for f in facts]
+        log_entry = {"tool": "create_graph_node", "ids": ids}
+        tool_executor.tool_call_log.append(log_entry)
+        return {
+            "success": True,
+            "tool_calls": [{"tool": "create_graph_node", "ids": ids}],
+            "tool_call_log": tool_executor.tool_call_log,
+            "agent_reasoning": f"done:{','.join(ids)}",
+            "total_prompt_tokens": 50,
+            "total_completion_tokens": 80,
+            "total_tokens": 130,
+            "elapsed_ms": 25.0,
+            "iterations": 1,
+            "operations_count": len(ids),
+            "state_change_count": 1,
+            "operation_failures": 0,
+            "handled_candidate_ids": ids,
+            "rejected_candidate_ids": [],
+            "finish_reason": "stop",
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(s2_mod, "run_system2_agent", _fake_run_s2)
+    assert _install_hy_memory_s2_resilience_guard() is True
+
+    cfg = SimpleNamespace(llm=SimpleNamespace(agent_max_tokens=24576))
+    executor = SimpleNamespace(tool_call_log=[])
+    facts = [{"node_id": f"f{i}", "content": f"fact {i}"} for i in range(1, 9)]
+    materials = {"clusters": [{"facts": facts, "centroid_text": "topic"}], "stats": {"clustered_facts_count": 8}}
+
+    res = await s2_mod.run_system2_agent(materials=materials, tool_executor=executor, config=cfg)
+
+    # Initial attempt (8) + retry (8) + left half (4) + right half (4)
+    assert seen_sizes == [8, 8, 4, 4]
+    assert res["success"] is True
+    assert res["bisected"] is True
+    assert res["handled_candidate_ids"] == [f"f{i}" for i in range(1, 9)]
+    assert res["state_change_count"] == 2
+    assert len(res["tool_calls"]) == 2
+    # Shared tool_call_log must not be duplicated when merging halves
+    assert len(res["tool_call_log"]) == 2
+    assert res["total_prompt_tokens"] == 300
+    assert res["total_completion_tokens"] == 560
+    assert res["elapsed_ms"] == 150.0
+
+
+async def test_evolve_error_classification_truncation_502_vs_ultra_409(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+
+    from personal_memory.api import create_app
+    from personal_memory.auth import AuthPolicyService, TokenPolicy
+    from personal_memory.db import GovernanceStore
+    from personal_memory.service import MemoryGateway
+
+    class _ErrorStubClient:
+        mode = "ultra"
+
+        def __init__(self, resp: dict[str, Any]) -> None:
+            self._resp = resp
+
+        def evolve(self, **_: Any) -> dict[str, Any]:
+            return dict(self._resp)
+
+        def sweep(self, **_: Any) -> dict[str, Any]:
+            return dict(self._resp)
+
+    # 1. Truncation / incomplete JSON array must raise EngineUpstreamError (HTTP 502), NOT 409
+    trunc_adapter = HyMemoryAdapter(
+        client=_ErrorStubClient(
+            {
+                "success": False,
+                "error": "System2 response was not a complete JSON operation array",
+            }
+        )
+    )
+    with pytest.raises(EngineUpstreamError, match="complete JSON operation array"):
+        await trunc_adapter.evolve(owner="user:a", domain="thought")
+
+    store = GovernanceStore(tmp_path / "err_502.db")
+    auth_service = AuthPolicyService(
+        [
+            TokenPolicy(
+                id="tok-1",
+                secret=SecretStr("secret-tok"),
+                owners=("user:a",),
+                read_domains=("thought",),
+                write_domains=("thought",),
+            )
+        ]
+    )
+    app_502 = create_app(
+        gateway=MemoryGateway(store=store, engine=trunc_adapter),
+        auth_service=auth_service,
+        enable_mcp=False,
+    )
+    with TestClient(app_502) as client:
+        resp_502 = client.post(
+            "/v1/memories/evolve",
+            headers={"Authorization": "Bearer secret-tok"},
+            json={"domain": "thought"},
+        )
+        assert resp_502.status_code == 502
+        assert "complete JSON operation array" in resp_502.json()["detail"]
+
+    # 2. Genuine ultra-mode precondition still raises EnginePreconditionError (HTTP 409)
+    precond_adapter = HyMemoryAdapter(
+        client=_ErrorStubClient(
+            {
+                "success": False,
+                "error": "evolve() requires mode='ultra', but this client is mode='pro'.",
+            }
+        )
+    )
+    with pytest.raises(EnginePreconditionError, match="ultra"):
+        await precond_adapter.evolve(owner="user:a", domain="thought")
+
+    app_409 = create_app(
+        gateway=MemoryGateway(store=store, engine=precond_adapter),
+        auth_service=auth_service,
+        enable_mcp=False,
+    )
+    with TestClient(app_409) as client:
+        resp_409 = client.post(
+            "/v1/memories/evolve",
+            headers={"Authorization": "Bearer secret-tok"},
+            json={"domain": "thought"},
+        )
+        assert resp_409.status_code == 409
+    store.close()
+
+
+async def test_sweeper_kuzu_guard_handles_kuzu_list_rows_and_neo4j_dict_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hy_memory.pipelines.cross_domain_sweeper import CrossDomainSweeper
+
+    orig_fetch = CrossDomainSweeper._fetch_basics_with_beh
+    monkeypatch.setattr(CrossDomainSweeper, "_fetch_basics_with_beh", orig_fetch)
+
+    assert _install_hy_memory_sweeper_kuzu_guard() is True
+    wrapped = CrossDomainSweeper._fetch_basics_with_beh
+    assert _install_hy_memory_sweeper_kuzu_guard() is True
+    assert CrossDomainSweeper._fetch_basics_with_beh is wrapped
+
+    class _FakeKuzuStore:
+        async def _run(self, query: str, params: dict[str, Any] | None = None) -> list[list[Any]]:
+            assert "beh_embedding" in query
+            assert params == {"ik": "user:a::thought"}
+            return [["n1", "schema 1", [0.1, 0.2], [0.3, 0.4]]]
+
+    class _FakeNeo4jStore:
+        async def _run(self, query: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+            return [{"node_id": "n2", "content": "schema 2", "embedding": [0.5], "beh_embedding": [0.6]}]
+
+    sweeper_kuzu = object.__new__(CrossDomainSweeper)
+    sweeper_kuzu.graph_store = _FakeKuzuStore()
+    sweeper_kuzu._isolation_key = "user:a::thought"
+    rows_kuzu = await sweeper_kuzu._fetch_basics_with_beh()
+    assert rows_kuzu == [
+        {"node_id": "n1", "content": "schema 1", "embedding": [0.1, 0.2], "beh_embedding": [0.3, 0.4]}
+    ]
+
+    sweeper_neo4j = object.__new__(CrossDomainSweeper)
+    sweeper_neo4j.graph_store = _FakeNeo4jStore()
+    sweeper_neo4j._isolation_key = "user:a::thought"
+    rows_neo4j = await sweeper_neo4j._fetch_basics_with_beh()
+    assert rows_neo4j == [
+        {"node_id": "n2", "content": "schema 2", "embedding": [0.5], "beh_embedding": [0.6]}
     ]
