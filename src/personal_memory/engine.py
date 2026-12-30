@@ -115,12 +115,17 @@ def _normalize_meta_field(raw_meta: Any) -> dict[str, Any]:
     return {}
 
 
-def _extract_memory_ids(resp: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
+def _extract_memory_ids(
+    resp: dict[str, Any],
+    *,
+    allow_raw_fallback: bool | None = None,
+) -> tuple[list[str], dict[str, str]]:
     """Extract created/stored memory IDs (and any inline content previews) from Hy-Memory add().
 
     In hy-memory pro/ultra mode, `memory_ids` holds the extracted L2+ fact IDs that are
     readable/updatable/deletable, whereas `memory_id` is the internal L1_RAW node ID.
-    Prefer extracted `memory_ids` when present, falling back to `memory_id` (e.g. lite mode).
+    Prefer extracted `memory_ids` when present and avoid falling back to `memory_id`
+    in pro/ultra mode or when an explicit extracted list (e.g. `memory_ids: []`) is returned.
     """
     ids: list[str] = []
     contents: dict[str, str] = {}
@@ -137,6 +142,7 @@ def _extract_memory_ids(resp: dict[str, Any]) -> tuple[list[str], dict[str, str]
             contents[mid] = content.strip()
 
     raw_ids = resp.get("memory_ids")
+    has_extracted_list = isinstance(raw_ids, list)
     if isinstance(raw_ids, list):
         for item in raw_ids:
             if isinstance(item, dict):
@@ -147,12 +153,17 @@ def _extract_memory_ids(resp: dict[str, Any]) -> tuple[list[str], dict[str, str]
     for key in ("results", "memories", "facts"):
         seq = resp.get(key)
         if isinstance(seq, list):
+            has_extracted_list = True
             for item in seq:
                 if isinstance(item, dict):
                     _add_id(item.get("memory_id") or item.get("id"), item.get("content") or item.get("memory"))
 
     if not ids:
-        _add_id(resp.get("memory_id"))
+        should_fallback = (
+            allow_raw_fallback if allow_raw_fallback is not None else (not has_extracted_list)
+        )
+        if should_fallback:
+            _add_id(resp.get("memory_id"))
     return ids, contents
 
 
@@ -1060,11 +1071,22 @@ class HyMemoryAdapter:
             memory_at=_epoch_or_str_to_iso(raw.get("memory_at") or meta.get("recorded_at")),
         )
 
+    def _allow_raw_fallback(self, client: Any | None = None) -> bool | None:
+        mode = getattr(self._settings, "hy_memory_mode", None) or getattr(client, "mode", None)
+        if mode is None:
+            return None
+        return str(mode).strip().lower() == "lite"
+
     @staticmethod
-    def _fetch_content_previews(client: Any, resp: dict[str, Any]) -> dict[str, str]:
+    def _fetch_content_previews(
+        client: Any,
+        resp: dict[str, Any],
+        *,
+        allow_raw_fallback: bool | None = None,
+    ) -> dict[str, str]:
         fetched_contents: dict[str, str] = {}
         if isinstance(resp, dict) and resp.get("success") is not False:
-            ids, inline_contents = _extract_memory_ids(resp)
+            ids, inline_contents = _extract_memory_ids(resp, allow_raw_fallback=allow_raw_fallback)
             fetched_contents.update(inline_contents)
             for mid in ids:
                 if mid not in fetched_contents and hasattr(client, "get"):
@@ -1107,16 +1129,17 @@ class HyMemoryAdapter:
             if language is not None:
                 kwargs["language"] = language
             resp = client.add(text, **kwargs)
-            return resp, self._fetch_content_previews(client, resp)
+            allow_raw = self._allow_raw_fallback(client)
+            return resp, self._fetch_content_previews(client, resp, allow_raw_fallback=allow_raw), allow_raw
 
         async with self._write_lock:
-            resp, fetched_contents = await asyncio.to_thread(_sync_add)
+            resp, fetched_contents, allow_raw = await asyncio.to_thread(_sync_add)
 
         if not isinstance(resp, dict) or resp.get("success") is False:
             err = resp.get("error_message") if isinstance(resp, dict) else "Unknown error"
             raise RuntimeError(f"Hy-Memory add() failed: {err}")
 
-        memory_ids, contents = _extract_memory_ids(resp)
+        memory_ids, contents = _extract_memory_ids(resp, allow_raw_fallback=allow_raw)
         contents.update(fetched_contents)
         return EngineAddResult(memory_ids=memory_ids, contents=contents, raw=resp)
 
@@ -1149,16 +1172,17 @@ class HyMemoryAdapter:
             if language is not None:
                 kwargs["language"] = language
             resp = client.add_extracted(facts, **kwargs)
-            return resp, self._fetch_content_previews(client, resp)
+            allow_raw = self._allow_raw_fallback(client)
+            return resp, self._fetch_content_previews(client, resp, allow_raw_fallback=allow_raw), allow_raw
 
         async with self._write_lock:
-            resp, fetched_contents = await asyncio.to_thread(_sync_add_extracted)
+            resp, fetched_contents, allow_raw = await asyncio.to_thread(_sync_add_extracted)
 
         if not isinstance(resp, dict) or resp.get("success") is False:
             err = resp.get("error_message") if isinstance(resp, dict) else "Unknown error"
             raise RuntimeError(f"Hy-Memory add_extracted() failed: {err}")
 
-        memory_ids, inline_contents = _extract_memory_ids(resp)
+        memory_ids, inline_contents = _extract_memory_ids(resp, allow_raw_fallback=allow_raw)
         inline_contents.update(fetched_contents)
         return EngineAddResult(memory_ids=memory_ids, contents=inline_contents, raw=resp)
 

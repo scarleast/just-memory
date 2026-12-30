@@ -568,6 +568,40 @@ async def test_hy_memory_kuzu_update_node_guard_filters_unknown_columns(
     ) is True
     assert calls[-1] == ("catalog_3", {"status": "superseded", "valid_until": "2026-12-25"})
 
+def test_extract_memory_ids_prevents_raw_fallback_in_pro_ultra() -> None:
+    from personal_memory.engine import _extract_memory_ids
+
+    assert _extract_memory_ids({"success": True, "memory_id": "raw-1", "memory_ids": []}) == ([], {})
+    assert _extract_memory_ids(
+        {"success": True, "memory_id": "raw-1"},
+        allow_raw_fallback=False,
+    ) == ([], {})
+    assert _extract_memory_ids(
+        {"success": True, "memory_id": "lite-1"},
+        allow_raw_fallback=True,
+    ) == (["lite-1"], {})
+
+
+async def test_hy_memory_adapter_add_skips_raw_node_in_ultra_mode() -> None:
+    get_calls: list[str] = []
+
+    class _UltraEmptyClient:
+        mode = "ultra"
+
+        def add(self, text: str, **kwargs: Any) -> dict[str, Any]:
+            return {"success": True, "memory_id": "raw-1", "memory_ids": []}
+
+        def get(self, memory_id: str) -> dict[str, Any] | None:
+            get_calls.append(memory_id)
+            return {"memory_id": memory_id, "content": "raw markdown"}
+
+    adapter = HyMemoryAdapter(client=_UltraEmptyClient())
+    res = await adapter.add(owner="user:test", domain="notes", text="## raw doc")
+    assert res.memory_ids == []
+    assert res.contents == {}
+    assert get_calls == []
+
+
 @pytest.mark.skipif(
     os.getenv("RUN_LIVE_TESTS") != "1",
     reason="Opt-in live Magpie + Hy-Memory smoke test (set RUN_LIVE_TESTS=1 to run)",
